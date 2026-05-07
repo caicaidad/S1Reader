@@ -1,0 +1,276 @@
+import { useState, useEffect } from 'react';
+import type { ForumCategory, Thread, ThreadData, ForumSection } from '../types';
+import { loadForumIndex, loadThreadList, loadThread } from '../services/api';
+import { extractPostImageUrlsFromHtml } from '../utils/postContent';
+
+const threadListCache = new Map<string, Thread[]>();
+const threadPageCache = new Map<string, ThreadData>();
+const threadPageInflight = new Map<string, Promise<ThreadData>>();
+
+function getThreadPageCacheKey(url: string, page: number) {
+  return `${url}::${page}`;
+}
+
+async function fetchThreadPageCached(url: string, page: number): Promise<ThreadData> {
+  const cacheKey = getThreadPageCacheKey(url, page);
+  const cached = threadPageCache.get(cacheKey);
+  if (cached) return cached;
+
+  const inflight = threadPageInflight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const request = loadThread(url, page)
+    .then((data) => {
+      threadPageCache.set(cacheKey, data);
+      return data;
+    })
+    .finally(() => {
+      threadPageInflight.delete(cacheKey);
+    });
+
+  threadPageInflight.set(cacheKey, request);
+  return request;
+}
+
+function preloadThreadImages(thread: ThreadData) {
+  if (typeof Image === 'undefined') return;
+
+  const imageUrls = thread.posts.flatMap((post) => extractPostImageUrlsFromHtml(post.content));
+  imageUrls.forEach((url) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.loading = 'eager';
+    img.src = url;
+  });
+}
+
+export function clearThreadListCache() {
+  threadListCache.clear();
+}
+
+export function useForumScraper() {
+  const [categories, setCategories] = useState<ForumCategory[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    loadIndex();
+  }, []);
+
+  const loadIndex = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await loadForumIndex();
+      setCategories(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load forum');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return {
+    categories,
+    loading,
+    error,
+    refresh: loadIndex,
+  };
+}
+
+export function useThreadList(section: ForumSection | null) {
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+
+  useEffect(() => {
+    if (!section) {
+      setThreads([]);
+      setCurrentPage(1);
+      setTotalPages(1);
+      setHasMore(true);
+      setLoading(false);
+      setLoadingMore(false);
+      setError(null);
+      return;
+    }
+
+    const cached = threadListCache.get(section.id);
+    if (cached && cached.length > 0) {
+      setThreads(cached);
+      setLoading(false);
+      setLoadingMore(false);
+      setError(null);
+      // 从缓存加载时，默认设置 hasMore 为 true，以便用户可以继续滚动加载更多
+      setHasMore(true);
+      // 重置 currentPage 为 1，确保 loadMore 时从正确的页面开始
+      setCurrentPage(1);
+      // 重置 totalPages 为 1，确保 loadMore 函数能够正常工作
+      setTotalPages(1);
+      return;
+    }
+
+    loadData(section, 1, true);
+  }, [section]);
+
+  const loadData = async (sec: ForumSection, page: number, replace: boolean = false) => {
+    // 对于加载更多的情况，即使 page 大于 totalPages，也应该继续加载
+    if (page > totalPages && !replace && page > 10) return; // 防止无限加载，限制最大页数为 10
+    
+    const cacheKey = `${sec.id}_page_${page}`;
+    const cached = threadListCache.get(cacheKey);
+    if (cached) {
+      setError(null);
+      if (replace) {
+        setThreads(cached);
+        setTotalPages(1);
+        setCurrentPage(1);
+        setHasMore(true);
+        setLoading(false);
+        setLoadingMore(false);
+      } else {
+        setThreads(prev => [...prev, ...cached]);
+        setCurrentPage(page);
+        setHasMore(page < 10); // 限制最大页数为10
+        setLoading(false);
+        setLoadingMore(false);
+      }
+      return;
+    }
+
+    if (replace) {
+      setLoading(true);
+    } else {
+      setLoadingMore(true);
+    }
+    setError(null);
+    
+    try {
+      let url = sec.url;
+      if (url.includes('?')) {
+        url += `&page=${page}`;
+      } else {
+        url += `?page=${page}`;
+      }
+      
+      const data = await loadThreadList(url);
+      
+      if (replace) {
+        setThreads(data.threads);
+        setTotalPages(data.totalPages);
+        setCurrentPage(1);
+        setHasMore(data.totalPages > 1);
+      } else {
+        setThreads(prev => [...prev, ...data.threads]);
+        setCurrentPage(page);
+        setHasMore(page < data.totalPages);
+      }
+      
+      threadListCache.set(cacheKey, data.threads);
+      if (replace) {
+        threadListCache.set(sec.id, data.threads);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load thread list');
+    } finally {
+      setLoading(false);
+      setLoadingMore(false);
+    }
+  };
+
+  const refresh = async () => {
+    if (!section) return;
+    threadListCache.delete(section.id);
+    await loadData(section, 1, true);
+  };
+
+  const loadMore = async () => {
+    if (!section || loadingMore || !hasMore) return;
+    await loadData(section, currentPage + 1);
+  };
+
+  return {
+    threads,
+    loading,
+    loadingMore,
+    error,
+    hasMore,
+    refresh,
+    loadMore,
+  };
+}
+
+export function useThread(url: string, page: number = 1) {
+  const [thread, setThread] = useState<ThreadData | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!url) {
+      setThread(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const cacheKey = getThreadPageCacheKey(url, page);
+    const cached = threadPageCache.get(cacheKey);
+    if (cached) {
+      setThread(cached);
+      setLoading(false);
+      setError(null);
+      if (cached.currentPage < cached.totalPages) {
+        const nextPage = cached.currentPage + 1;
+        void fetchThreadPageCached(url, nextPage)
+          .then((nextData) => {
+            preloadThreadImages(nextData);
+          })
+          .catch(() => {});
+      }
+      preloadThreadImages(cached);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setLoading(true);
+    setError(null);
+    void fetchThreadPageCached(url, page)
+      .then((data) => {
+        if (cancelled) return;
+        setThread(data);
+        preloadThreadImages(data);
+        if (data.currentPage < data.totalPages) {
+          const nextPage = data.currentPage + 1;
+          void fetchThreadPageCached(url, nextPage)
+            .then((nextData) => {
+              preloadThreadImages(nextData);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Failed to load thread');
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [url, page]);
+
+  return {
+    thread,
+    loading,
+    error,
+  };
+}

@@ -1,0 +1,10 @@
+.dark {
+  --color-bg: #1e1e1e;
+  --color-sidebar: #252526;
+  --color-tab: #2d2d30;
+  --color-tab-active: #1e1e1e;
+  --color-border: #3e3e42;
+  --color-text: #cccccc;
+  --color-text-primary: #ffffff;
+  --color-accent: #007acc;
+}

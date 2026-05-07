@@ -1,0 +1,78 @@
+@import './theme-light.css';
+@import './theme-dark.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root {
+    @apply h-full w-full overflow-hidden;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    touch-action: manipulation;
+  }
+
+  * {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  *::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@layer components {
+  .ide-sidebar-item {
+    @apply px-3 py-1.5 cursor-pointer hover:bg-ide-border rounded transition-colors;
+  }
+
+  .ide-sidebar-item.active {
+    background: var(--color-accent);
+    color: white;
+  }
+
+  .ide-tab {
+    @apply px-3 py-1 bg-ide-tab border-r border-ide-border cursor-pointer flex items-center gap-2 min-w-[120px] max-w-[200px] text-ide-text hover:bg-ide-tab-active transition-colors;
+  }
+
+  .ide-tab.active {
+    @apply bg-ide-tab-active text-ide-text-primary border-b-2 border-b-ide-accent;
+  }
+
+  .ide-tab-sub {
+    @apply px-2.5 py-0.5 bg-ide-bg border-r border-ide-border/50 cursor-pointer flex items-center gap-1.5 min-w-[100px] max-w-[180px] text-xs text-ide-text hover:bg-ide-tab-active transition-colors;
+  }
+
+  .ide-tab-sub.active {
+    @apply bg-ide-tab-active text-ide-text-primary border-b-2 border-b-ide-accent;
+  }
+
+  .btn-primary {
+    background: var(--color-accent);
+    color: white;
+    padding: 0.5rem 1rem;
+    border-radius: 0.25rem;
+    cursor: pointer;
+    transition: filter 0.15s;
+  }
+  .btn-primary:hover {
+    filter: brightness(1.15);
+  }
+
+  .thread-item {
+    @apply p-3 border-b border-ide-border hover:bg-ide-tab transition-colors cursor-pointer;
+  }
+
+  .post {
+    @apply p-4 border-b border-ide-border;
+  }
+}
