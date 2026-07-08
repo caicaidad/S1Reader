@@ -5,10 +5,74 @@ import { TextToSpeech as AndroidTtsInstaller } from '@capacitor-community/text-t
 import type { Post } from '../types';
 import { useSpeechSettings, MIMO_VOICES } from '../contexts/SpeechSettingsContext';
 import { extractReadableTextFromPostHtml } from '../utils/postContent';
+import { persistSpeechDebugLocally } from '../services/debugLog';
 
-type SpeechState = 'idle' | 'playing' | 'paused';
+export type SpeechState = 'idle' | 'playing' | 'paused';
 const IS_NATIVE_APP = ['android', 'ios'].includes(Capacitor.getPlatform());
 const IS_ANDROID_APP = Capacitor.getPlatform() === 'android';
+const DEBUG_SERVER_URLS = [
+  // Android Emulator -> host machine shortcut
+  'http://10.0.2.2:7777/event',
+  // Physical device -> host LAN/VPN IP (from .dbg/mimo-long-post.env)
+  'http://100.72.113.111:7777/event',
+] as const;
+const DEBUG_SESSION_ID = 'mimo-playback-hang';
+const DEBUG_RUN_ID = 'post-fix';
+const MIMO_ANDROID_TIMEOUT_MS = 120000;
+const MIMO_PLAYBACK_START_TIMEOUT_MS = 10000;
+const MIMO_PLAYBACK_STALL_TIMEOUT_MS = 12000;
+const MIMO_PLAYBACK_RETRY_COUNT = 1;
+
+interface MiMoTtsResponse {
+  choices?: Array<{
+    message?: {
+      audio?: {
+        data?: string;
+      };
+    };
+  }>;
+}
+
+function isRecoverableMiMoPlaybackError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.message === 'Audio playback did not start'
+    || error.message === 'Audio playback stalled'
+    || error.message === 'Audio play rejected';
+}
+
+export function reportSpeechDebug(
+  hypothesisId: 'A' | 'B' | 'C' | 'D' | 'E',
+  location: string,
+  msg: string,
+  data: Record<string, unknown> = {},
+) {
+  if (!IS_ANDROID_APP) return;
+
+  const payload = {
+    sessionId: DEBUG_SESSION_ID,
+    runId: DEBUG_RUN_ID,
+    hypothesisId,
+    location,
+    msg: `[DEBUG] ${msg}`,
+    data,
+    ts: Date.now(),
+  };
+
+  persistSpeechDebugLocally(payload);
+
+  DEBUG_SERVER_URLS.forEach((url) => {
+    void CapacitorHttp.request({
+      method: 'POST',
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      data: payload,
+      connectTimeout: 2000,
+      readTimeout: 2000,
+    }).catch(() => {});
+  });
+}
 
 function getChineseVoice(): SpeechSynthesisVoice | null {
   const voices = speechSynthesis.getVoices();
@@ -22,31 +86,59 @@ async function fetchMiMoAudio(text: string, voice: string): Promise<string> {
     const mimoApiKey = import.meta.env.VITE_MIMO_API_KEY;
     if (!mimoApiKey) throw new Error('VITE_MIMO_API_KEY not configured');
 
-    const response = await CapacitorHttp.request({
-      method: 'POST',
-      url: 'https://api.xiaomimimo.com/v1/chat/completions',
-      headers: {
-        'api-key': mimoApiKey,
-        'Content-Type': 'application/json',
-      },
-      data: {
-        model: 'mimo-v2.5-tts',
-        messages: [{ role: 'assistant', content: text }],
-        audio: { format: 'wav', voice },
-      },
-      responseType: 'json',
-      connectTimeout: 30000,
-      readTimeout: 30000,
+    const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    // #region debug-point B:mimo-request-start
+    reportSpeechDebug('B', 'useSpeech.ts:fetchMiMoAudio:start', 'MiMo request start', {
+      requestId,
+      voice,
+      textLength: text.length,
     });
+    // #endregion
 
-    const audioData = (response.data as any)?.choices?.[0]?.message?.audio?.data;
-    if (!audioData) throw new Error('No audio data in MiMo response');
+    try {
+      const response = await CapacitorHttp.request({
+        method: 'POST',
+        url: 'https://api.xiaomimimo.com/v1/chat/completions',
+        headers: {
+          'api-key': mimoApiKey,
+          'Content-Type': 'application/json',
+        },
+        data: {
+          model: 'mimo-v2.5-tts',
+          messages: [{ role: 'assistant', content: text }],
+          audio: { format: 'wav', voice },
+        },
+        responseType: 'json',
+        connectTimeout: MIMO_ANDROID_TIMEOUT_MS,
+        readTimeout: MIMO_ANDROID_TIMEOUT_MS,
+      });
 
-    const binaryStr = atob(audioData);
-    const bytes = new Uint8Array(binaryStr.length);
-    for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
-    const blob = new Blob([bytes], { type: 'audio/wav' });
-    return URL.createObjectURL(blob);
+      const audioData = (response.data as MiMoTtsResponse)?.choices?.[0]?.message?.audio?.data;
+      if (!audioData) throw new Error('No audio data in MiMo response');
+
+      const binaryStr = atob(audioData);
+      const bytes = new Uint8Array(binaryStr.length);
+      for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+      const blob = new Blob([bytes], { type: 'audio/wav' });
+      // #region debug-point B:mimo-request-success
+      reportSpeechDebug('B', 'useSpeech.ts:fetchMiMoAudio:success', 'MiMo request success', {
+        requestId,
+        voice,
+        audioBase64Length: audioData.length,
+        byteLength: bytes.length,
+      });
+      // #endregion
+      return URL.createObjectURL(blob);
+    } catch (error) {
+      // #region debug-point B:mimo-request-fail
+      reportSpeechDebug('B', 'useSpeech.ts:fetchMiMoAudio:error', 'MiMo request failed', {
+        requestId,
+        voice,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // #endregion
+      throw error;
+    }
   } else {
     const ttsBase = window.location.port === '5173' || window.location.port === '5174'
       ? 'http://localhost:9001'
@@ -85,6 +177,7 @@ export function useSpeech(
   const indexRef = useRef(currentPostIndex);
   const postsRef = useRef(posts);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeAudioCleanupRef = useRef<(() => void) | null>(null);
   const currentBlobUrlRef = useRef<string | null>(null);
   const currentUtteranceIdRef = useRef<string | null>(null);
   const nativeSpeechPromiseRef = useRef<{
@@ -137,6 +230,8 @@ export function useSpeech(
     } else {
       speechSynthesis.cancel();
     }
+    activeAudioCleanupRef.current?.();
+    activeAudioCleanupRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current = null;
@@ -212,6 +307,14 @@ export function useSpeech(
   }, [rejectNativeSpeech, resolveNativeSpeech, setAndroidTtsUnavailable]);
 
   const stop = useCallback(() => {
+    // #region debug-point D:stop
+    reportSpeechDebug('D', 'useSpeech.ts:stop', 'Stop called', {
+      state: stateRef.current,
+      currentPostIndex: indexRef.current,
+      waitingNextPage,
+      cacheSize: audioCacheRef.current.size,
+    });
+    // #endregion
     stateRef.current = 'idle';
     playbackSessionRef.current += 1;
     cancelCurrentPlayback();
@@ -320,15 +423,14 @@ export function useSpeech(
       ? preferredVoiceId
       : null;
 
-    return new Promise<void>(async (resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
       nativeSpeechPromiseRef.current = {
         utteranceId: null,
         resolve,
         reject,
       };
 
-      try {
-        const result = await SpeechSynthesis.speak({
+      void SpeechSynthesis.speak({
           text,
           language: 'zh-CN',
           voiceId: selectedVoiceId || undefined,
@@ -336,17 +438,19 @@ export function useSpeech(
           pitch: 1,
           volume: 1,
           queueStrategy: 'Flush',
-        });
+        })
+        .then((result) => {
         currentUtteranceIdRef.current = result.utteranceId;
         if (nativeSpeechPromiseRef.current) {
           nativeSpeechPromiseRef.current.utteranceId = result.utteranceId;
         }
         setTtsHelpMessage(null);
-      } catch (error) {
-        nativeSpeechPromiseRef.current = null;
-        currentUtteranceIdRef.current = null;
-        reject(error);
-      }
+        })
+        .catch((error) => {
+          nativeSpeechPromiseRef.current = null;
+          currentUtteranceIdRef.current = null;
+          reject(error);
+        });
     });
   }, [androidVoiceId, androidVoices, setAndroidTtsUnavailable]);
 
@@ -387,19 +491,189 @@ export function useSpeech(
       const audio = new Audio(audioUrl);
       audioRef.current = audio;
       currentBlobUrlRef.current = audioUrl;
+      let settled = false;
+      let lastLoggedSecond = -1;
+      let playStartedAt = Date.now();
+      let lastProgressAt = Date.now();
+      let lastObservedTime = 0;
+      let sawTimeProgress = false;
+
+      const snapshotAudioState = () => ({
+        audioUrl,
+        currentTime: Number.isFinite(audio.currentTime) ? Number(audio.currentTime.toFixed(3)) : null,
+        duration: Number.isFinite(audio.duration) ? Number(audio.duration.toFixed(3)) : null,
+        paused: audio.paused,
+        ended: audio.ended,
+        readyState: audio.readyState,
+        networkState: audio.networkState,
+      });
+
+      const heartbeatTimer = window.setInterval(() => {
+        if (settled) return;
+        // #region debug-point D:audio-heartbeat
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:heartbeat', 'Audio playback heartbeat', snapshotAudioState());
+        // #endregion
+      }, 1500);
+
+      const watchdogTimer = window.setInterval(() => {
+        if (settled || audio.ended || stateRef.current === 'paused') return;
+        const now = Date.now();
+        const currentTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+        if (currentTime > lastObservedTime + 0.05) {
+          lastObservedTime = currentTime;
+          lastProgressAt = now;
+          sawTimeProgress = true;
+        }
+
+        const startTimedOut = !sawTimeProgress && now - playStartedAt >= MIMO_PLAYBACK_START_TIMEOUT_MS;
+        const progressTimedOut = sawTimeProgress && now - lastProgressAt >= MIMO_PLAYBACK_STALL_TIMEOUT_MS;
+        if (!startTimedOut && !progressTimedOut) return;
+
+        const reason = startTimedOut ? 'Audio playback did not start' : 'Audio playback stalled';
+        // #region debug-point D:audio-watchdog-timeout
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:watchdog', 'Audio watchdog timeout', {
+          ...snapshotAudioState(),
+          reason,
+          idleMs: sawTimeProgress ? now - lastProgressAt : now - playStartedAt,
+        });
+        // #endregion
+        cleanup();
+        audio.pause();
+        URL.revokeObjectURL(audioUrl);
+        audioRef.current = null;
+        currentBlobUrlRef.current = null;
+        reject(new Error(reason));
+      }, 1500);
+
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        if (activeAudioCleanupRef.current === cleanup) {
+          activeAudioCleanupRef.current = null;
+        }
+        window.clearInterval(heartbeatTimer);
+        window.clearInterval(watchdogTimer);
+        audio.onloadedmetadata = null;
+        audio.ondurationchange = null;
+        audio.oncanplay = null;
+        audio.onplaying = null;
+        audio.onpause = null;
+        audio.onwaiting = null;
+        audio.onstalled = null;
+        audio.onsuspend = null;
+        audio.ontimeupdate = null;
+        audio.onended = null;
+        audio.onerror = null;
+      };
+      activeAudioCleanupRef.current = cleanup;
+
+      // #region debug-point D:audio-create
+      reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:create', 'Audio element created for MiMo playback', snapshotAudioState());
+      // #endregion
+      audio.onloadedmetadata = () => {
+        // #region debug-point D:audio-loadedmetadata
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:onloadedmetadata', 'Audio loadedmetadata', snapshotAudioState());
+        // #endregion
+      };
+      audio.ondurationchange = () => {
+        // #region debug-point D:audio-durationchange
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:ondurationchange', 'Audio duration changed', snapshotAudioState());
+        // #endregion
+      };
+      audio.oncanplay = () => {
+        // #region debug-point D:audio-canplay
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:oncanplay', 'Audio canplay', snapshotAudioState());
+        // #endregion
+      };
+      audio.onplaying = () => {
+        playStartedAt = Date.now();
+        lastProgressAt = playStartedAt;
+        // #region debug-point D:audio-playing
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:onplaying', 'Audio playing event', snapshotAudioState());
+        // #endregion
+      };
+      audio.onpause = () => {
+        // #region debug-point D:audio-pause
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:onpause', 'Audio pause event', snapshotAudioState());
+        // #endregion
+      };
+      audio.onwaiting = () => {
+        // #region debug-point D:audio-waiting
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:onwaiting', 'Audio waiting event', snapshotAudioState());
+        // #endregion
+      };
+      audio.onstalled = () => {
+        // #region debug-point D:audio-stalled
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:onstalled', 'Audio stalled event', snapshotAudioState());
+        // #endregion
+      };
+      audio.onsuspend = () => {
+        // #region debug-point D:audio-suspend
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:onsuspend', 'Audio suspend event', snapshotAudioState());
+        // #endregion
+      };
+      audio.ontimeupdate = () => {
+        const currentSecond = Math.floor(audio.currentTime);
+        if (audio.currentTime > lastObservedTime + 0.05) {
+          lastObservedTime = audio.currentTime;
+          lastProgressAt = Date.now();
+          sawTimeProgress = true;
+        }
+        if (currentSecond === lastLoggedSecond) return;
+        lastLoggedSecond = currentSecond;
+        // #region debug-point D:audio-timeupdate
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:ontimeupdate', 'Audio timeupdate', snapshotAudioState());
+        // #endregion
+      };
       audio.onended = () => {
+        // #region debug-point D:audio-ended
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:onended', 'Audio playback ended', {
+          ...snapshotAudioState(),
+        });
+        // #endregion
+        cleanup();
         URL.revokeObjectURL(audioUrl);
         audioRef.current = null;
         currentBlobUrlRef.current = null;
         resolve();
       };
       audio.onerror = () => {
+        // #region debug-point D:audio-error
+        reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:onerror', 'Audio playback error event', {
+          ...snapshotAudioState(),
+        });
+        // #endregion
+        cleanup();
         URL.revokeObjectURL(audioUrl);
         audioRef.current = null;
         currentBlobUrlRef.current = null;
         reject(new Error('Audio playback failed'));
       };
-      audio.play();
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        void playPromise.then(() => {
+          playStartedAt = Date.now();
+          // #region debug-point D:audio-play-resolved
+          reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:play', 'Audio play resolved', {
+            audioUrl,
+          });
+          // #endregion
+        }).catch((error) => {
+          // #region debug-point D:audio-play-rejected
+          reportSpeechDebug('D', 'useSpeech.ts:playAudioUrl:play', 'Audio play rejected', {
+            audioUrl,
+            error: error instanceof Error ? error.message : String(error),
+            networkState: audio.networkState,
+            readyState: audio.readyState,
+          });
+          // #endregion
+          cleanup();
+          URL.revokeObjectURL(audioUrl);
+          audioRef.current = null;
+          currentBlobUrlRef.current = null;
+          reject(new Error('Audio play rejected'));
+        });
+      }
     });
   }, []);
 
@@ -410,9 +684,25 @@ export function useSpeech(
     const floorText = post.floor ? `第${post.floor}楼` : `第${index + 1}楼`;
     const contentText = extractReadableTextFromPostHtml(post.content, showClientSignature);
     const text = contentText ? `${floorText}。${contentText}` : floorText;
+    const lockedVoice = preSelectedVoicesRef.current.get(index);
     const voice = autoSwitchVoice
-      ? MIMO_VOICES[Math.floor(Math.random() * MIMO_VOICES.length)].id
+      ? (lockedVoice ?? MIMO_VOICES[Math.floor(Math.random() * MIMO_VOICES.length)].id)
       : mimoVoice;
+    if (autoSwitchVoice && !lockedVoice) {
+      preSelectedVoicesRef.current.set(index, voice);
+    }
+    // #region debug-point A:text-profile
+    reportSpeechDebug('A', 'useSpeech.ts:getPostText', 'Prepared post text for speech', {
+      index,
+      floor: post.floor,
+      contentLength: contentText.length,
+      fullTextLength: text.length,
+      contentHead: contentText.slice(0, 80),
+      contentTail: contentText.slice(-80),
+      hasQuote: contentText.includes('引用'),
+      voice,
+    });
+    // #endregion
     return { text, voice };
   }, [showClientSignature, autoSwitchVoice, mimoVoice]);
 
@@ -427,12 +717,39 @@ export function useSpeech(
       preSelectedVoicesRef.current.set(targetIndex, info.voice);
       const voice = info.voice;
       const text = info.text;
+      // #region debug-point C:prefetch-start
+      reportSpeechDebug('C', 'useSpeech.ts:prefetch:start', 'MiMo prefetch start', {
+        currentIndex,
+        targetIndex,
+        cacheKey,
+        generation: gen,
+        textLength: text.length,
+        voice,
+      });
+      // #endregion
       void fetchMiMoAudio(text, voice).then((blobUrl) => {
         if (fetchGenerationRef.current !== gen) {
           URL.revokeObjectURL(blobUrl);
+          // #region debug-point C:prefetch-stale
+          reportSpeechDebug('C', 'useSpeech.ts:prefetch:stale', 'MiMo prefetch dropped due to generation mismatch', {
+            currentIndex,
+            targetIndex,
+            cacheKey,
+            generation: gen,
+            latestGeneration: fetchGenerationRef.current,
+          });
+          // #endregion
           return;
         }
         audioCacheRef.current.set(cacheKey, blobUrl);
+        // #region debug-point C:prefetch-success
+        reportSpeechDebug('C', 'useSpeech.ts:prefetch:success', 'MiMo prefetch cached', {
+          currentIndex,
+          targetIndex,
+          cacheKey,
+          cacheSize: audioCacheRef.current.size,
+        });
+        // #endregion
       }).catch(() => {});
     }
   }, [getPostText]);
@@ -449,17 +766,70 @@ export function useSpeech(
 
         const cacheKey = `${index}:${info.voice}`;
         let blobUrl = audioCacheRef.current.get(cacheKey);
+        // #region debug-point A:cache-check
+        reportSpeechDebug('A', 'useSpeech.ts:speakPost:cache-check', 'MiMo cache lookup', {
+          index,
+          sessionId,
+          cacheKey,
+          cacheHit: !!blobUrl,
+          cacheSize: audioCacheRef.current.size,
+          voice: info.voice,
+        });
+        // #endregion
         if (blobUrl) {
           audioCacheRef.current.delete(cacheKey);
         } else {
-          preSelectedVoicesRef.current.delete(index);
           blobUrl = await fetchMiMoAudio(info.text, info.voice);
         }
+        preSelectedVoicesRef.current.delete(index);
 
         if (playbackSessionRef.current !== sessionId) return;
 
         prefetchUpcomingFloors(index);
-        await playAudioUrl(blobUrl);
+        // #region debug-point D:play-audio-start
+        reportSpeechDebug('D', 'useSpeech.ts:speakPost:play', 'Start playing MiMo audio', {
+          index,
+          sessionId,
+          cacheKey,
+          voice: info.voice,
+        });
+        // #endregion
+        let playbackCompleted = false;
+        let playbackAttempt = 0;
+        let playbackUrl: string = blobUrl;
+        while (!playbackCompleted) {
+          try {
+            await playAudioUrl(playbackUrl);
+            playbackCompleted = true;
+          } catch (error) {
+            const recoverable = isRecoverableMiMoPlaybackError(error);
+            // #region debug-point E:mimo-playback-attempt-fail
+            reportSpeechDebug('E', 'useSpeech.ts:speakPost:playback-attempt', 'MiMo playback attempt failed', {
+              index,
+              sessionId,
+              cacheKey,
+              voice: info.voice,
+              playbackAttempt,
+              recoverable,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            // #endregion
+            if (!recoverable || playbackAttempt >= MIMO_PLAYBACK_RETRY_COUNT) {
+              throw error;
+            }
+            playbackAttempt += 1;
+            playbackUrl = await fetchMiMoAudio(info.text, info.voice);
+            // #region debug-point D:mimo-playback-retry
+            reportSpeechDebug('D', 'useSpeech.ts:speakPost:playback-retry', 'Retry MiMo playback after watchdog failure', {
+              index,
+              sessionId,
+              cacheKey,
+              voice: info.voice,
+              playbackAttempt,
+            });
+            // #endregion
+          }
+        }
       } else if (IS_ANDROID_APP) {
         const post = postsRef.current[index];
         const floorText = post.floor ? `第${post.floor}楼` : `第${index + 1}楼`;
@@ -485,9 +855,42 @@ export function useSpeech(
 
       if (stateRef.current === 'playing' && playbackSessionRef.current === sessionId) {
         const nextIndex = index + 1;
+        // #region debug-point D:advance
+        reportSpeechDebug('D', 'useSpeech.ts:speakPost:advance', 'Advance to next post', {
+          index,
+          nextIndex,
+          sessionId,
+        });
+        // #endregion
         setCurrentPostIndex(nextIndex);
       }
-    } catch {
+    } catch (error) {
+      if (
+        engine === 'mimo-tts'
+        && isRecoverableMiMoPlaybackError(error)
+        && stateRef.current === 'playing'
+        && playbackSessionRef.current === sessionId
+      ) {
+        const nextIndex = index + 1;
+        // #region debug-point E:mimo-skip-stalled-post
+        reportSpeechDebug('E', 'useSpeech.ts:speakPost:skip', 'Skip stalled MiMo post and continue', {
+          index,
+          nextIndex,
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        // #endregion
+        setCurrentPostIndex(nextIndex);
+        return;
+      }
+      // #region debug-point E:speak-fail
+      reportSpeechDebug('E', 'useSpeech.ts:speakPost:error', 'Speak post failed', {
+        index,
+        sessionId,
+        engine,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // #endregion
       stop();
     }
   }, [engine, showClientSignature, autoSwitchVoice, androidVoices, mimoVoice, getPostText, prefetchUpcomingFloors, playAudioUrl, speakAndroidNative, speakNative, speakEdgeTTS, stop]);

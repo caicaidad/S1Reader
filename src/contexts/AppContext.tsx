@@ -2,6 +2,7 @@ import React, { createContext, useContext, useReducer } from 'react';
 import type { ReactNode, Dispatch } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import type { AppState, AppAction, Tab } from '../types';
+import { setAuthCookies } from '../services/api';
 
 interface AppContextType {
   state: AppState;
@@ -137,6 +138,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Save state to localStorage on every change
   React.useEffect(() => {
     setSavedState(state);
+    setAuthCookies(state.auth?.cookies);
   }, [state, setSavedState]);
 
   return (

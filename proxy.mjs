@@ -492,7 +492,7 @@ http.createServer(function (clientReq, clientRes) {
     clientRes.writeHead(200, {
       'Access-Control-Allow-Origin': requestOrigin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS, PUT, DELETE',
-      'Access-Control-Allow-Headers': 'Origin, X-Requested-With, Content-Type, Accept',
+      'Access-Control-Allow-Headers': 'Origin, X-Requested-With, Content-Type, Accept, X-S1Reader-Cookie',
       'Access-Control-Max-Age': '86400',
       'Access-Control-Allow-Credentials': 'true'
     });
@@ -515,8 +515,10 @@ http.createServer(function (clientReq, clientRes) {
     (targetUrlStr.includes('mod=logging') && targetUrlStr.includes('action=login'));
 
   const filteredHeaders = { ...clientReq.headers };
+  const persistedCookie = filteredHeaders['x-s1reader-cookie'];
   delete filteredHeaders['origin'];
   delete filteredHeaders['referer'];
+  delete filteredHeaders['x-s1reader-cookie'];
   delete filteredHeaders['sec-fetch-dest'];
   delete filteredHeaders['sec-fetch-mode'];
   delete filteredHeaders['sec-fetch-site'];
@@ -533,6 +535,15 @@ http.createServer(function (clientReq, clientRes) {
 
   if (!isLoginGet) {
     const storedCookieStr = getCookiesForUrl(targetUrlStr);
+    const persistedCookieStr = Array.isArray(persistedCookie)
+      ? persistedCookie.join('; ')
+      : persistedCookie;
+    if (persistedCookieStr) {
+      const clientCookie = filteredHeaders.cookie || '';
+      filteredHeaders.cookie = clientCookie
+        ? `${clientCookie}; ${persistedCookieStr}`
+        : persistedCookieStr;
+    }
     if (storedCookieStr) {
       const clientCookie = filteredHeaders.cookie || '';
       filteredHeaders.cookie = clientCookie

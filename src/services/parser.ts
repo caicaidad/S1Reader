@@ -272,7 +272,6 @@ export function parseThreadList(html: string): Thread[] {
     $rows = $('.bm_c tr');
   }
 
-  let skipped = 0;
   $rows.each((_, tr) => {
     const $tr = $(tr);
 
@@ -291,7 +290,6 @@ export function parseThreadList(html: string): Thread[] {
     }
 
     if (!$a || $a.length === 0) {
-      skipped++;
       return;
     }
 
@@ -444,10 +442,9 @@ export function parseThread(html: string, currentPage: number): ThreadData {
       avatar: avatarImg,
     };
 
-    const $content = $plhin.find('.t_f');
-    let contentHtml = $content.html() || '';
-
+    const $content = $plhin.find('.t_f').clone();
     $content.find('.pstatus').remove();
+    const contentHtml = $content.html() || '';
 
     const postTime = $plhin.find('.authi em').text().trim().replace('发表于 ', '');
 
@@ -524,6 +521,11 @@ export function parseThread(html: string, currentPage: number): ThreadData {
 
   const tidMatch = html.match(/tid[=:]\s*['"]?(\d+)/) || html.match(/thread-(\d+)/);
   const id = tidMatch ? tidMatch[1] : 'unknown';
+
+  const emptyPosts = posts.filter(p => !p.content || p.content.trim().length === 0);
+  if (emptyPosts.length > 0) {
+    console.warn(`[parseThread] ${emptyPosts.length} posts with empty content on page ${currentPage}:`, emptyPosts.map(p => `pid=${p.id} floor=${p.floor}`));
+  }
 
   return {
     id,

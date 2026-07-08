@@ -71,6 +71,7 @@
   - 当前已做过留白压缩、行距收紧
   - 已恢复日间模式论坛原生底色
   - 已支持返回板块后恢复滚动位置，并尽量让上次点开的主题回到视口中部附近
+  - 顶部“分区名 + 搜索 + 设置”区域在主题列表滚动时固定吸附在顶部
 - `src/components/TabBar.tsx`
   - 底部板块页签栏
   - 样式已配置化
@@ -130,6 +131,9 @@
   - 底部板块栏、主题页翻页栏的样式配置中心
   - 当前所有高度、宽度、按钮对齐、文字对齐都已集中到这里
   - 文件里有完整中文注释
+- `src/config/manualSections.ts`
+  - 首页未暴露但可直接访问的版块手动补充配置
+  - 当前可在这里追加 `fid`、名称、URL，让隐藏子版块进入客户端列表
 - `proxy.mjs`
   - Web 端论坛代理
   - 若它没启动，浏览器端几乎一定无法访问论坛
@@ -159,6 +163,10 @@
 - 翻页时会终止旧页朗读，防止多个朗读同时播放
 - 当前每层通过三点操作菜单可触发“从此楼开始阅读”
 - 已取消“长按楼层打开菜单”的旧交互，避免与新入口重复
+- `MIMO` 预缓存当前会并发准备后续 5 楼；开启随机音色时，同一楼一旦预选音色后会在实际播放时复用，避免因随机音色变化导致缓存失配
+- `MIMO` 播放阶段已加入 watchdog；若某楼层长时间无进展，会先自动重试 1 次，仍失败则跳过当前楼继续下一楼，避免整段连续朗读永久卡死
+- Android 真机运行时，`MIMO` 调试日志会同步落盘到应用私有目录 `Documents/speech-debug/mimo-playback-hang.ndjson`
+- 设置页新增“导出 MiMo 调试日志”和“清空 MiMo 调试日志”入口，可直接通过系统分享把真机日志发出
 
 ### 4.3 楼层操作入口
 
@@ -191,6 +199,8 @@
 注意：
 
 - 小尾巴识别是按“帖子正文尾部结构 + 关键词 + 链接特征”做的
+- 识别规则必须保持保守，不能因为正文中出现 `app`、`appleID`、`app store` 等普通词汇就误删整段正文
+- 若帖子里包含引用块，不能因为引用内容中带有“来自 xxx / 鹅球 v...”就把引用后的真实回复一并裁掉
 - 逻辑集中在 `src/utils/postContent.ts`
 
 ### 4.5 图片与表情
@@ -323,6 +333,7 @@ $env:ANDROID_SDK_ROOT="C:\Users\Admin\AppData\Local\Android\Sdk"
 - 当前使用本机 `debug keystore` 做签名
 - 已在命令行实际验证 `app-release-signed.apk` 通过 `apksigner verify`
 - 可安装测试，但不等于正式发布签名
+- Android 命令行构建前，本地 `android/local.properties` 需要指向 SDK；当前机器已使用 `sdk.dir=C:\\Users\\Admin\\AppData\\Local\\Android\\Sdk`
 
 ## 7. 当前配置化入口
 
@@ -373,6 +384,34 @@ $env:ANDROID_SDK_ROOT="C:\Users\Admin\AppData\Local\Android\Sdk"
 当前包括：
 
 - 是否显示帖子详情
+
+### 7.3 手动补充版块
+
+文件：
+
+- `src/config/manualSections.ts`
+
+适用场景：
+
+- 某些子版块可通过 `forum-xx-1.html` 直接访问
+- 但论坛首页 `forum.php` 没有暴露入口
+- 因此默认抓取结果不会把它们带进客户端
+
+当前处理方式：
+
+- 在 `manualSections.ts` 里手动补充 `ForumSection`
+- `src/App.tsx` 会将手动补充版块与首页抓取结果按 `id` 去重合并
+- 合并后它们会出现在设置页板块列表中，可拖拽到可见区
+
+示例：
+
+```ts
+{
+  id: '74',
+  name: '马叉虫',
+  url: 'forum-74-1.html',
+}
+```
 - 标题字号
 - 是否显示客户端小尾巴
 

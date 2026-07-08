@@ -4,6 +4,7 @@ import { searchThreads } from '../services/api';
 import { Loader2, Search, X, ArrowLeft } from 'lucide-react';
 import { formatNumber } from '../utils/format';
 import type { ThreadListDisplayConfig } from '../hooks/useThreadListDisplay';
+import { addThreadHistory } from '../services/threadLibrary';
 
 interface SearchViewProps {
   onClose: () => void;
@@ -47,6 +48,11 @@ export function SearchView({ onClose, onThreadClick, displayConfig }: SearchView
 
   const handlePageChange = (page: number) => {
     doSearch(searchKeyword, page);
+  };
+
+  const handleThreadClick = (thread: Thread) => {
+    addThreadHistory(thread);
+    onThreadClick(thread);
   };
 
   const { showMeta, titleSize } = displayConfig;
@@ -142,7 +148,7 @@ export function SearchView({ onClose, onThreadClick, displayConfig }: SearchView
                 <div
                   key={thread.id}
                   className="thread-item py-4"
-                  onClick={() => onThreadClick(thread)}
+                  onClick={() => handleThreadClick(thread)}
                 >
                   <div>
                     <div className={`font-medium text-ide-text-primary ${titleClassName}`}>

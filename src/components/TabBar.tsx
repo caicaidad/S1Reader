@@ -1,12 +1,5 @@
 import type { ForumSection } from '../types';
 import { useApp } from '../contexts/AppContext';
-import {
-  alignItemsClass,
-  justifyContentClass,
-  sectionTabBarUi,
-  selfAlignClass,
-  textAlignClass,
-} from '../config/navigationUi';
 
 interface TabBarProps {
   sections: ForumSection[];
@@ -16,7 +9,6 @@ interface TabBarProps {
 
 export function TabBar({ sections, loading, onSectionClick }: TabBarProps) {
   const { state } = useApp();
-  const { bar, button } = sectionTabBarUi;
 
   const activeSectionId = state.activeTabId
     ? (() => {
@@ -28,22 +20,19 @@ export function TabBar({ sections, loading, onSectionClick }: TabBarProps) {
     : null;
 
   return (
-    <div className={`flex bg-ide-sidebar border-t border-ide-border ${bar.heightClass} ${bar.paddingXClass} ${bar.paddingTopClass || ''} ${bar.gapClass} ${alignItemsClass(bar.contentAlign)}`}>
-      <div className={`flex-1 flex overflow-x-auto overflow-y-hidden ${bar.gapClass} ${alignItemsClass(bar.contentAlign)}`}>
+    <nav className="section-tabbar" aria-label="论坛版块">
+      <div className="section-tabbar__scroll">
         {loading ? (
-          <span className={`text-sm text-ide-text ${sectionTabBarUi.loadingPaddingXClass} ${sectionTabBarUi.loadingPaddingTopClass || ''}`}>Loading...</span>
+          <span className="section-tabbar__loading">Loading...</span>
         ) : (
           sections.map((section) => {
             const isActive = section.id === activeSectionId;
             return (
               <button
                 key={section.id}
-                className={`${button.minWidthClass} ${button.heightClass} ${button.paddingXClass} ${button.paddingTopClass || ''} ${button.textSizeClass} ${button.textLeadingClass} rounded transition-colors whitespace-nowrap ${textAlignClass(button.textHorizontalAlign)} flex ${alignItemsClass(button.textVerticalAlign)} ${justifyContentClass(button.textHorizontalAlign)} ${selfAlignClass(button.selfAlign)} ${
-                  isActive
-                    ? 'bg-ide-accent text-white'
-                    : 'text-ide-text hover:bg-ide-border'
-                }`}
+                className={`section-tabbar__item${isActive ? ' section-tabbar__item--active' : ''}`}
                 onClick={() => onSectionClick(section)}
+                type="button"
               >
                 {section.name}
               </button>
@@ -51,6 +40,6 @@ export function TabBar({ sections, loading, onSectionClick }: TabBarProps) {
           })
         )}
       </div>
-    </div>
+    </nav>
   );
 }

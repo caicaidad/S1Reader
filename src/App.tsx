@@ -7,6 +7,7 @@ import { AppProvider, useApp, addTab } from './contexts/AppContext';
 import { SpeechSettingsProvider } from './contexts/SpeechSettingsContext';
 import { useForumScraper } from './hooks/useForumScraper';
 import { useTabBarConfig } from './hooks/useTabBarConfig';
+import { MANUAL_FORUM_SECTIONS } from './config/manualSections';
 import type { ForumSection, Thread } from './types';
 import './App.css';
 
@@ -24,7 +25,11 @@ function AppContent() {
     tabsLength: state.tabs.length
   });
 
-  const allSections = categories.flatMap(c => c.sections);
+  const scrapedSections = categories.flatMap(c => c.sections);
+  const manualSections = MANUAL_FORUM_SECTIONS.filter(
+    (manualSection) => !scrapedSections.some((section) => section.id === manualSection.id),
+  );
+  const allSections = [...scrapedSections, ...manualSections];
   const { visibleSections, config: tabBarConfig, toggleSection, reorderSections, resetConfig } = useTabBarConfig(allSections);
 
   const handleSectionClick = (section: ForumSection) => {
@@ -58,7 +63,7 @@ function AppContent() {
     });
   };
 
-  const handlePageChange = (_page: number) => {
+  const handlePageChange = () => {
     setCurrentError(null);
   };
 

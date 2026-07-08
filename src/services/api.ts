@@ -15,11 +15,74 @@ const NATIVE_COOKIE_URLS = [
   'https://img.stage1st.com/',
   'https://avatar.stage1st.com/',
 ];
+const LOGIN_DEBUG_SERVER_URLS = [
+  'http://10.0.2.2:7780/event',
+  'http://100.72.112.191:7780/event',
+] as const;
+const LOGIN_DEBUG_SESSION_ID = 'login-hang';
+const LOGIN_DEBUG_RUN_ID = 'pre-fix';
 const DEFAULT_REQUEST_HEADERS = {
   'X-Requested-With': 'XMLHttpRequest',
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
   'Referer': 'https://stage1st.com/',
 } as const;
+const NATIVE_REQUEST_TIMEOUT_MS = 18000;
+let authCookies: Record<string, string> = {};
+
+export function setAuthCookies(cookies: Record<string, string> | null | undefined) {
+  authCookies = cookies ? { ...cookies } : {};
+}
+
+function getRequestCookies(cookies?: Record<string, string>) {
+  return cookies ?? (Object.keys(authCookies).length > 0 ? authCookies : undefined);
+}
+
+function reportLoginDebug(
+  hypothesisId: 'A' | 'B' | 'C' | 'D' | 'E',
+  location: string,
+  msg: string,
+  data: Record<string, unknown> = {},
+) {
+  if (!IS_NATIVE_APP) return;
+
+  const payload = {
+    sessionId: LOGIN_DEBUG_SESSION_ID,
+    runId: LOGIN_DEBUG_RUN_ID,
+    hypothesisId,
+    location,
+    msg: `[DEBUG] ${msg}`,
+    data,
+    ts: Date.now(),
+  };
+
+  LOGIN_DEBUG_SERVER_URLS.forEach((url) => {
+    void CapacitorHttp.request({
+      method: 'POST',
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      data: payload,
+      connectTimeout: 2000,
+      readTimeout: 2000,
+    }).catch(() => {});
+  });
+}
+
+async function withHardTimeout<T>(promise: Promise<T>, timeoutMs: number, timeoutMessage: string): Promise<T> {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<T>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
 
 async function ensureNativeBaseCookies() {
   if (!IS_NATIVE_APP) return;
@@ -63,19 +126,49 @@ async function nativeRequest(
 ) {
   await ensureNativeBaseCookies();
   const proxiedUrl = NATIVE_PROXY_URL ? `${NATIVE_PROXY_URL}${url}` : url;
-  const response = await CapacitorHttp.request({
+  // #region debug-point B:native-request-start
+  reportLoginDebug('B', 'api.ts:nativeRequest:start', 'Native request start', {
     method,
     url: proxiedUrl,
-    headers: {
-      ...DEFAULT_REQUEST_HEADERS,
-      ...extraHeaders,
-    },
-    data,
-    responseType: 'text',
-    connectTimeout: 15000,
-    readTimeout: 15000,
   });
-  return response;
+  // #endregion
+  try {
+    const response = await withHardTimeout(
+      CapacitorHttp.request({
+        method,
+        url: proxiedUrl,
+        headers: {
+          ...DEFAULT_REQUEST_HEADERS,
+          ...extraHeaders,
+        },
+        data,
+        responseType: 'text',
+        connectTimeout: 15000,
+        readTimeout: 15000,
+      }),
+      NATIVE_REQUEST_TIMEOUT_MS,
+      `Native request timed out after ${NATIVE_REQUEST_TIMEOUT_MS}ms`,
+    );
+    // #region debug-point B:native-request-success
+    reportLoginDebug('B', 'api.ts:nativeRequest:success', 'Native request success', {
+      method,
+      url: proxiedUrl,
+      status: response.status,
+      dataType: typeof response.data,
+      dataLength: typeof response.data === 'string' ? response.data.length : undefined,
+    });
+    // #endregion
+    return response;
+  } catch (error) {
+    // #region debug-point B:native-request-error
+    reportLoginDebug('B', 'api.ts:nativeRequest:error', 'Native request failed', {
+      method,
+      url: proxiedUrl,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    // #endregion
+    throw error;
+  }
 }
 
 function unwrapInajaxPayload(text: string): string {
@@ -96,6 +189,7 @@ export function getProxiedUrl(url: string): string {
 
 export async function fetchHtml(url: string, cookies?: Record<string, string>): Promise<string> {
   const fullUrl = url.startsWith('http') ? url : `${FORUM_BASE_URL}/${url}`;
+  const requestCookies = getRequestCookies(cookies);
 
   try {
     if (IS_NATIVE_APP) {
@@ -103,9 +197,9 @@ export async function fetchHtml(url: string, cookies?: Record<string, string>): 
         'GET',
         fullUrl,
         undefined,
-        cookies
+        requestCookies
           ? {
-              Cookie: Object.entries(cookies)
+              Cookie: Object.entries(requestCookies)
                 .map(([key, value]) => `${key}=${value}`)
                 .join('; '),
             }
@@ -123,11 +217,11 @@ export async function fetchHtml(url: string, cookies?: Record<string, string>): 
       } as Record<string, string>,
       withCredentials: true,
     };
-    if (cookies) {
-      const cookieString = Object.entries(cookies)
+    if (requestCookies) {
+      const cookieString = Object.entries(requestCookies)
         .map(([key, value]) => `${key}=${value}`)
         .join('; ');
-      (config.headers as Record<string, string>).Cookie = cookieString;
+      (config.headers as Record<string, string>)['X-S1Reader-Cookie'] = cookieString;
     }
 
     const response = await axios.get(proxiedUrl, config);
@@ -152,6 +246,12 @@ export interface LoginResult {
 async function fetchLoginPage(): Promise<{ formhash: string; loginhash: string; needSeccode: boolean; seccodeHash: string; seccodeUpdate: string }> {
   const loginPageUrl = `${FORUM_BASE_URL}/member.php?mod=logging&action=login&infloat=yes&handlekey=login&inajax=1&ajaxtarget=fwin_content_login`;
   let html = '';
+  // #region debug-point B:fetch-login-page-start
+  reportLoginDebug('B', 'api.ts:fetchLoginPage:start', 'Fetch login page start', {
+    loginPageUrl,
+    native: IS_NATIVE_APP,
+  });
+  // #endregion
 
   if (IS_NATIVE_APP) {
     const response = await nativeRequest('GET', loginPageUrl, undefined, {
@@ -198,6 +298,15 @@ async function fetchLoginPage(): Promise<{ formhash: string; loginhash: string; 
     }
   }
 
+  // #region debug-point C:fetch-login-page-parsed
+  reportLoginDebug('C', 'api.ts:fetchLoginPage:parsed', 'Login page parsed', {
+    formhash: !!formhash,
+    loginhash: !!loginhash,
+    needSeccode,
+    seccodeHash: !!seccodeHash,
+    htmlLength: html.length,
+  });
+  // #endregion
   console.log('Login page parsed:', { formhash, loginhash, needSeccode, seccodeHash });
 
   return { formhash, loginhash, needSeccode, seccodeHash, seccodeUpdate };
@@ -243,6 +352,16 @@ export async function login(
   loginMeta?: { formhash: string; loginhash: string; seccodeHash: string }
 ): Promise<LoginResult> {
   try {
+    const attemptId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    // #region debug-point A:login-start
+    reportLoginDebug('A', 'api.ts:login:start', 'Login start', {
+      attemptId,
+      usernameLength: username.length,
+      hasSeccodeVerify: !!seccodeVerify,
+      hasLoginMeta: !!loginMeta,
+      native: IS_NATIVE_APP,
+    });
+    // #endregion
     let formhash = '';
     let loginhash = '';
     let seccodeHash = '';
@@ -258,6 +377,12 @@ export async function login(
       seccodeHash = loginPageInfo.seccodeHash;
 
       if (loginPageInfo.needSeccode && !seccodeVerify) {
+        // #region debug-point C:login-need-seccode
+        reportLoginDebug('C', 'api.ts:login:needSeccode', 'Login requires seccode', {
+          attemptId,
+          hasSeccodeHash: !!seccodeHash,
+        });
+        // #endregion
         const seccodeImageSrc = await fetchSeccodeImage(seccodeHash);
 
         return {
@@ -304,12 +429,26 @@ export async function login(
     let responseBodyText = '';
 
     if (IS_NATIVE_APP) {
+      // #region debug-point B:login-submit-start
+      reportLoginDebug('B', 'api.ts:login:submit:start', 'Native login submit start', {
+        attemptId,
+        loginUrl,
+        hasSeccodeHash: !!seccodeHash,
+        hasSeccodeVerify: !!seccodeVerify,
+      });
+      // #endregion
       const response = await nativeRequest('POST', loginUrl, params.toString(), {
         'Content-Type': 'application/x-www-form-urlencoded',
         'Referer': `${FORUM_BASE_URL}/forum.php`,
       });
       responseData = response.data;
       responseBodyText = typeof response.data === 'string' ? response.data : JSON.stringify(response.data);
+      // #region debug-point B:login-submit-success
+      reportLoginDebug('B', 'api.ts:login:submit:success', 'Native login submit response received', {
+        attemptId,
+        responseLength: responseBodyText.length,
+      });
+      // #endregion
 
       const nativeCookies = await CapacitorCookies.getCookies({ url: `${FORUM_ORIGIN}/` });
       Object.assign(cookies, nativeCookies);
@@ -408,6 +547,12 @@ export async function login(
     );
 
     if (Object.keys(cookies).length > 0 && hasAuthCookie) {
+      // #region debug-point D:login-success-auth-cookie
+      reportLoginDebug('D', 'api.ts:login:success', 'Login success with auth cookie', {
+        attemptId,
+        cookieCount: Object.keys(cookies).length,
+      });
+      // #endregion
       return {
         success: true,
         cookies,
@@ -415,6 +560,12 @@ export async function login(
     }
 
     if (Object.keys(cookies).length > 0) {
+      // #region debug-point D:login-success-cookie-only
+      reportLoginDebug('D', 'api.ts:login:success', 'Login success with non-auth cookies', {
+        attemptId,
+        cookieCount: Object.keys(cookies).length,
+      });
+      // #endregion
       return {
         success: true,
         cookies,
@@ -423,12 +574,23 @@ export async function login(
 
     const welcomeMatch = responseBodyText.match(/欢迎您回来|succeed|登录成功/);
     if (welcomeMatch) {
+      // #region debug-point D:login-success-message
+      reportLoginDebug('D', 'api.ts:login:success', 'Login success by welcome message', {
+        attemptId,
+      });
+      // #endregion
       return {
         success: true,
         cookies,
       };
     }
 
+    // #region debug-point E:login-failed-no-cookie
+    reportLoginDebug('E', 'api.ts:login:failed', 'Login failed without auth signal', {
+      attemptId,
+      responseLength: responseBodyText.length,
+    });
+    // #endregion
     return {
       success: false,
       cookies: {},
@@ -438,6 +600,12 @@ export async function login(
       message: '登录失败，未获取到认证 Cookie。请检查用户名和密码。',
     };
   } catch (error) {
+    // #region debug-point E:login-catch
+    reportLoginDebug('E', 'api.ts:login:catch', 'Login threw exception', {
+      error: error instanceof Error ? error.message : String(error),
+      native: IS_NATIVE_APP,
+    });
+    // #endregion
     console.error('Login error:', error);
     if (!IS_NATIVE_APP && axios.isAxiosError(error) && error.code === 'ERR_NETWORK') {
       return {
@@ -453,6 +621,8 @@ export async function login(
     };
   }
 }
+
+export { reportLoginDebug };
 
 export async function loadForumIndex(): Promise<ForumCategory[]> {
   const html = await fetchHtml('');
@@ -569,7 +739,7 @@ export function getFullImageUrl(url: string): string {
     return `https:${url}`;
   }
   if (url.startsWith('/')) {
-    return `${FORUM_BASE_URL}${url}`;
+    return `${FORUM_ORIGIN}${url}`;
   }
   return `${FORUM_BASE_URL}/${url}`;
 }

@@ -1,9 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
-import { X, RefreshCw, Moon, Sun, Volume2, LogOut, User, ChevronRight, GripVertical, RotateCcw } from 'lucide-react';
+import { X, RefreshCw, Moon, Sun, Volume2, LogOut, User, ChevronRight, GripVertical, RotateCcw, Share2, Trash2 } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { useSpeechSettings, MIMO_VOICES } from '../contexts/SpeechSettingsContext';
 import { useApp } from '../contexts/AppContext';
-import { login, fetchSeccodeImage } from '../services/api';
+import { login, fetchSeccodeImage, reportLoginDebug } from '../services/api';
+import { clearMimoPlaybackDebugLog, exportMimoPlaybackDebugLog, MIMO_LOCAL_LOG_DISPLAY_PATH } from '../services/debugLog';
 import type { LoginResult } from '../services/api';
 import type { ForumSection } from '../types';
 import { clearThreadListCache } from '../hooks/useForumScraper';
@@ -22,7 +23,7 @@ interface SettingsProps {
   onUpdateDisplayConfig: (patch: Partial<ThreadListDisplayConfig>) => void;
 }
 
-export function Settings({ onClose, allSections, tabBarConfig, onToggleSection: _onToggleSection, onReorderSections, onResetTabBar, displayConfig, onUpdateDisplayConfig }: SettingsProps) {
+export function Settings({ onClose, allSections, tabBarConfig, onReorderSections, onResetTabBar, displayConfig, onUpdateDisplayConfig }: SettingsProps) {
   const { isDark, toggleTheme } = useTheme();
   const {
     engine,
@@ -42,6 +43,34 @@ export function Settings({ onClose, allSections, tabBarConfig, onToggleSection: 
   const isAndroidApp = Capacitor.getPlatform() === 'android';
 
   const [showLogin, setShowLogin] = useState(false);
+  const [debugActionLoading, setDebugActionLoading] = useState<'export' | 'clear' | null>(null);
+  const [debugActionMessage, setDebugActionMessage] = useState<string | null>(null);
+
+  const handleExportMimoLog = async () => {
+    setDebugActionLoading('export');
+    setDebugActionMessage(null);
+    try {
+      const result = await exportMimoPlaybackDebugLog();
+      setDebugActionMessage(`已打开系统分享面板。原始日志保存在 ${result.sourcePath}，本次导出副本位于 ${result.exportedCachePath}。`);
+    } catch (error) {
+      setDebugActionMessage(error instanceof Error ? error.message : '导出 MiMo 调试日志失败。');
+    } finally {
+      setDebugActionLoading(null);
+    }
+  };
+
+  const handleClearMimoLog = async () => {
+    setDebugActionLoading('clear');
+    setDebugActionMessage(null);
+    try {
+      await clearMimoPlaybackDebugLog();
+      setDebugActionMessage('已清空手机本地 MiMo 调试日志。');
+    } catch (error) {
+      setDebugActionMessage(error instanceof Error ? error.message : '清空 MiMo 调试日志失败。');
+    } finally {
+      setDebugActionLoading(null);
+    }
+  };
 
   return (
     <div className="flex flex-col h-full bg-ide-bg">
@@ -281,6 +310,44 @@ export function Settings({ onClose, allSections, tabBarConfig, onToggleSection: 
               </SettingsRow>
             )}
           </SettingsGroup>
+
+          {isAndroidApp && (
+            <SettingsGroup title="调试日志">
+              <div className="px-4 py-3 border-b border-ide-border/50">
+                <div className="text-sm font-medium text-ide-text-primary">MiMo 真机本地日志</div>
+                <div className="text-xs text-gray-500 mt-1">
+                  日志会保存在应用私有目录 `{MIMO_LOCAL_LOG_DISPLAY_PATH}`，建议直接使用下面的导出功能发给我排查。
+                </div>
+              </div>
+              <SettingsRow
+                label="导出 MiMo 调试日志"
+                description="将手机本地记录的 MiMo 播放日志导出到系统分享面板"
+                onClick={() => void handleExportMimoLog()}
+              >
+                {debugActionLoading === 'export' ? (
+                  <span className="text-xs text-gray-500">导出中...</span>
+                ) : (
+                  <Share2 size={16} className="text-gray-500" />
+                )}
+              </SettingsRow>
+              <SettingsRow
+                label="清空 MiMo 调试日志"
+                description="清除当前手机上已积累的 MiMo 播放调试日志"
+                onClick={() => void handleClearMimoLog()}
+              >
+                {debugActionLoading === 'clear' ? (
+                  <span className="text-xs text-gray-500">清空中...</span>
+                ) : (
+                  <Trash2 size={16} className="text-gray-500" />
+                )}
+              </SettingsRow>
+              {debugActionMessage && (
+                <div className="px-4 py-3 text-xs text-gray-500 border-t border-ide-border/50">
+                  {debugActionMessage}
+                </div>
+              )}
+            </SettingsGroup>
+          )}
         </div>
       </div>
 
@@ -576,6 +643,15 @@ function LoginForm({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
   const { dispatch } = useApp();
 
   const handleLoginResult = (result: LoginResult) => {
+    // #region debug-point A:login-form-result
+    reportLoginDebug('A', 'Settings.tsx:LoginForm:handleLoginResult', 'Login form received result', {
+      success: result.success,
+      needSeccode: !!result.needSeccode,
+      hasSeccodeImageSrc: !!result.seccodeImageSrc,
+      cookieCount: Object.keys(result.cookies || {}).length,
+      hasMessage: !!result.message,
+    });
+    // #endregion
     if (result.needSeccode && result.seccodeImageSrc) {
       setLoginMeta({
         formhash: result.formhash || '',
@@ -605,13 +681,28 @@ function LoginForm({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
     e.preventDefault();
     setLoading(true);
     setError('');
+    // #region debug-point A:login-form-submit
+    reportLoginDebug('A', 'Settings.tsx:LoginForm:handleSubmit:start', 'Login form submit start', {
+      usernameLength: username.length,
+      hasSeccode: !!seccode,
+      hasLoginMeta: !!loginMeta,
+    });
+    // #endregion
 
     try {
       const result = await login(username, password, seccode || undefined, loginMeta || undefined);
       handleLoginResult(result);
     } catch {
+      // #region debug-point E:login-form-catch
+      reportLoginDebug('E', 'Settings.tsx:LoginForm:handleSubmit:catch', 'Login form submit threw', {});
+      // #endregion
       setError('登录请求异常');
     } finally {
+      // #region debug-point A:login-form-finally
+      reportLoginDebug('A', 'Settings.tsx:LoginForm:handleSubmit:finally', 'Login form loading settled', {
+        hasError: !!error,
+      });
+      // #endregion
       setLoading(false);
     }
   };

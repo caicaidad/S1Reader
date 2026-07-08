@@ -1,12 +1,20 @@
 import { memo, useEffect, useMemo, useRef, useCallback, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import type { ThreadData, Thread, Post } from '../types';
-import { User, ArrowLeft, Volume2, Pause, Square } from 'lucide-react';
+import { User, ArrowLeft, Volume2, Pause, Square, Star } from 'lucide-react';
 import { rewriteImageUrl, getFullImageUrl, getProxiedImageUrl, fetchNativeImageDataUrl } from '../services/api';
 import { threadBottomBarUi } from '../config/navigationUi';
-import { useSpeech } from '../hooks/useSpeech';
+import { reportSpeechDebug, useSpeech } from '../hooks/useSpeech';
 import { useReadProgress } from '../hooks/useReadProgress';
 import type { ThreadListDisplayConfig } from '../hooks/useThreadListDisplay';
+import { setScreenAwakeEnabled } from '../services/screenAwake';
 import { stripClientSignatureHtml } from '../utils/postContent';
+
+const NEXT_PAGE_PULL_THRESHOLD = 72;
+const NEXT_PAGE_PULL_MAX = 108;
+const NEXT_PAGE_PULL_RELEASE_BUFFER = 12;
+const NEXT_PAGE_BOTTOM_TOLERANCE = 24;
 
 interface ThreadViewProps {
   thread: ThreadData;
@@ -15,50 +23,35 @@ interface ThreadViewProps {
   onPageChange: (page: number) => void;
   onThreadClick: (thread: Thread) => void;
   onBack?: () => void;
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
 }
 
-export function ThreadView({ thread, threadId, displayConfig, onPageChange, onThreadClick, onBack }: ThreadViewProps) {
+export function ThreadView({ thread, threadId, displayConfig, onPageChange, onThreadClick, onBack, isFavorite = false, onToggleFavorite }: ThreadViewProps) {
+  const isAndroidApp = Capacitor.getPlatform() === 'android';
   const { getProgress, setProgress } = useReadProgress();
   const postsRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const hasScrolledToReadPos = useRef(false);
   const hasAttemptedInitialRestore = useRef(false);
+  const canSyncProgressRef = useRef(false);
   const isRestoringReadPos = useRef(false);
   const prevLongPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nextLongPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevLongPressTriggered = useRef(false);
   const nextLongPressTriggered = useRef(false);
+  const nextPagePullStartYRef = useRef(0);
+  const nextPageGestureLockedRef = useRef(false);
+  const nextPagePullActiveRef = useRef(false);
+  const [nextPagePullDistance, setNextPagePullDistance] = useState(0);
+  const [nextPagePullReady, setNextPagePullReady] = useState(false);
 
   const savedProgress = getProgress(threadId);
 
   useEffect(() => {
-    if (hasAttemptedInitialRestore.current) return;
-    if (hasScrolledToReadPos.current) return;
-    if (!postsRef.current) return;
-    if (!savedProgress) return;
-    if (savedProgress.page !== thread.currentPage) return;
-
-    const targetFloor = savedProgress.floor;
-    const targetEl = postsRef.current.querySelector(`[data-floor="${targetFloor}"]`);
-    if (targetEl) {
-      isRestoringReadPos.current = true;
-      const timeoutId = window.setTimeout(() => {
-        targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
-        hasScrolledToReadPos.current = true;
-        hasAttemptedInitialRestore.current = true;
-        window.requestAnimationFrame(() => {
-          isRestoringReadPos.current = false;
-          setProgress(threadId, thread.currentPage, targetFloor);
-        });
-      }, 100);
-
-      return () => window.clearTimeout(timeoutId);
-    }
-  }, [thread.posts, thread.currentPage, savedProgress, setProgress, threadId]);
-
-  useEffect(() => {
     hasScrolledToReadPos.current = false;
     hasAttemptedInitialRestore.current = false;
+    canSyncProgressRef.current = false;
     isRestoringReadPos.current = false;
   }, [threadId]);
 
@@ -68,7 +61,44 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
     }
     hasScrolledToReadPos.current = false;
     isRestoringReadPos.current = false;
+    if (hasAttemptedInitialRestore.current) {
+      canSyncProgressRef.current = true;
+    }
+    nextPageGestureLockedRef.current = false;
+    nextPagePullActiveRef.current = false;
+    setNextPagePullDistance(0);
+    setNextPagePullReady(false);
   }, [thread.currentPage, threadId]);
+
+  useEffect(() => {
+    if (hasAttemptedInitialRestore.current) return;
+    if (hasScrolledToReadPos.current) return;
+    if (!postsRef.current) return;
+
+    if (!savedProgress || savedProgress.page !== thread.currentPage) {
+      hasAttemptedInitialRestore.current = true;
+      canSyncProgressRef.current = true;
+      return;
+    }
+
+    const targetFloor = savedProgress.floor;
+    const targetEl = postsRef.current.querySelector(`[data-floor="${targetFloor}"]`);
+    if (!targetEl) return;
+
+    isRestoringReadPos.current = true;
+    const timeoutId = window.setTimeout(() => {
+      targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+      hasScrolledToReadPos.current = true;
+      hasAttemptedInitialRestore.current = true;
+      window.requestAnimationFrame(() => {
+        isRestoringReadPos.current = false;
+        canSyncProgressRef.current = true;
+        setProgress(threadId, thread.currentPage, targetFloor);
+      });
+    }, 100);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [thread.posts, thread.currentPage, savedProgress, setProgress, threadId]);
 
   useEffect(() => {
     const postsEl = postsRef.current;
@@ -100,7 +130,7 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
 
     const observer = new IntersectionObserver(
       () => {
-        if (isRestoringReadPos.current) return;
+        if (isRestoringReadPos.current || !canSyncProgressRef.current) return;
         const topVisibleFloor = getTopVisibleFloor();
         if (topVisibleFloor > 0) {
           setProgress(threadId, thread.currentPage, topVisibleFloor);
@@ -117,7 +147,7 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
     items.forEach((el) => observer.observe(el));
 
     const syncProgressFromScroll = () => {
-      if (isRestoringReadPos.current) return;
+      if (isRestoringReadPos.current || !canSyncProgressRef.current) return;
       const topVisibleFloor = getTopVisibleFloor();
       if (topVisibleFloor > 0) {
         setProgress(threadId, thread.currentPage, topVisibleFloor);
@@ -185,6 +215,75 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
     handleLoadNextPage,
     displayConfig.showClientSignature
   );
+
+  useEffect(() => {
+    if (!isAndroidApp) return;
+
+    reportSpeechDebug('D', 'ThreadView.tsx:speech-state', 'Thread speech state changed', {
+      threadId,
+      currentPage: thread.currentPage,
+      speechState: speech.state,
+      currentPostIndex: speech.currentPostIndex,
+      waitingNextPage: speech.waitingNextPage,
+    });
+  }, [isAndroidApp, threadId, thread.currentPage, speech.state, speech.currentPostIndex, speech.waitingNextPage]);
+
+  useEffect(() => {
+    if (!isAndroidApp) return;
+
+    const shouldKeepAwake = speech.state === 'playing';
+    void setScreenAwakeEnabled(shouldKeepAwake)
+      .then((applied) => {
+        if (!applied) return;
+        reportSpeechDebug('D', 'ThreadView.tsx:screen-awake', 'Screen awake state updated for speech', {
+          threadId,
+          currentPage: thread.currentPage,
+          speechState: speech.state,
+          keepAwake: shouldKeepAwake,
+        });
+      })
+      .catch((error) => {
+        reportSpeechDebug('E', 'ThreadView.tsx:screen-awake', 'Failed to update screen awake state', {
+          threadId,
+          currentPage: thread.currentPage,
+          speechState: speech.state,
+          keepAwake: shouldKeepAwake,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+
+    return () => {
+      void setScreenAwakeEnabled(false).catch(() => {});
+    };
+  }, [isAndroidApp, threadId, thread.currentPage, speech.state]);
+
+  useEffect(() => {
+    if (!isAndroidApp) return;
+
+    let active = true;
+    let handlePromise: Promise<{ remove: () => Promise<void> }> | null = null;
+
+    handlePromise = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      reportSpeechDebug('D', 'ThreadView.tsx:appStateChange', 'App state changed during thread view', {
+        threadId,
+        currentPage: thread.currentPage,
+        isActive,
+        speechState: speech.state,
+        currentPostIndex: speech.currentPostIndex,
+        waitingNextPage: speech.waitingNextPage,
+      });
+    });
+
+    return () => {
+      active = false;
+      void handlePromise?.then((handle) => {
+        if (!active) {
+          return handle.remove();
+        }
+        return undefined;
+      });
+    };
+  }, [isAndroidApp, threadId, thread.currentPage, speech.state, speech.currentPostIndex, speech.waitingNextPage]);
 
   const [contextMenu, setContextMenu] = useState<{
     postId: string;
@@ -304,6 +403,78 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
     e.preventDefault();
   }, []);
 
+  const canPullToNextPage = thread.currentPage < thread.totalPages;
+  const nextPagePullOpacity = Math.min(nextPagePullDistance / NEXT_PAGE_PULL_THRESHOLD, 1);
+
+  const isNearBottom = useCallback((el: HTMLDivElement) => {
+    return el.scrollTop + el.clientHeight >= el.scrollHeight - NEXT_PAGE_BOTTOM_TOLERANCE;
+  }, []);
+
+  const resetNextPagePull = useCallback(() => {
+    nextPagePullActiveRef.current = false;
+    setNextPagePullDistance(0);
+    setNextPagePullReady(false);
+  }, []);
+
+  const handlePostsTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    nextPagePullStartYRef.current = e.touches[0]?.clientY ?? 0;
+    nextPagePullActiveRef.current = false;
+    setNextPagePullDistance(0);
+    setNextPagePullReady(false);
+  }, []);
+
+  const handlePostsTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    if (!canPullToNextPage || nextPageGestureLockedRef.current) return;
+
+    const el = postsRef.current;
+    if (!el) return;
+
+    const currentY = e.touches[0]?.clientY ?? 0;
+    const deltaY = currentY - nextPagePullStartYRef.current;
+    const pullingUp = deltaY < -2;
+
+    if (!nextPagePullActiveRef.current) {
+      if (!pullingUp || !isNearBottom(el)) {
+        if (nextPagePullDistance > 0 || nextPagePullReady) {
+          resetNextPagePull();
+        }
+        return;
+      }
+
+      nextPagePullActiveRef.current = true;
+      nextPagePullStartYRef.current = currentY;
+      setNextPagePullDistance(0);
+      setNextPagePullReady(false);
+      return;
+    }
+
+    if (deltaY > 8) {
+      resetNextPagePull();
+      return;
+    }
+
+    const distance = Math.min(Math.max(-deltaY * 0.9, 0), NEXT_PAGE_PULL_MAX);
+    const shouldBeReady = nextPagePullReady
+      ? distance >= NEXT_PAGE_PULL_THRESHOLD - NEXT_PAGE_PULL_RELEASE_BUFFER
+      : distance >= NEXT_PAGE_PULL_THRESHOLD;
+
+    setNextPagePullDistance(distance);
+    if (shouldBeReady !== nextPagePullReady) {
+      setNextPagePullReady(shouldBeReady);
+    }
+    e.preventDefault();
+  }, [canPullToNextPage, isNearBottom, nextPagePullDistance, nextPagePullReady, resetNextPagePull]);
+
+  const handlePostsTouchEnd = useCallback(() => {
+    if (nextPagePullReady && canPullToNextPage && !nextPageGestureLockedRef.current) {
+      nextPageGestureLockedRef.current = true;
+      resetNextPagePull();
+      onPageChange(thread.currentPage + 1);
+      return;
+    }
+    resetNextPagePull();
+  }, [canPullToNextPage, nextPagePullReady, onPageChange, resetNextPagePull, thread.currentPage]);
+
   // 朗读时自动滚动跟随
   useEffect(() => {
     if (speech.state === 'playing' && speech.currentPostIndex >= 0) {
@@ -365,10 +536,27 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
             </button>
           )}
           <h2 className="text-lg font-bold text-ide-text-primary flex-1">{thread.title}</h2>
+          {onToggleFavorite && (
+            <button
+              onClick={onToggleFavorite}
+              className={`p-2 hover:bg-ide-border rounded transition-colors active:bg-ide-border ${isFavorite ? 'text-ide-accent' : 'text-ide-text'}`}
+              title={isFavorite ? '取消收藏' : '收藏'}
+            >
+              <Star size={20} style={{ fill: isFavorite ? 'currentColor' : 'none' }} />
+            </button>
+          )}
         </div>
       </div>
 
-      <div ref={postsRef} className="flex-1 overflow-y-auto">
+      <div
+        ref={postsRef}
+        className="flex-1 overflow-y-auto"
+        onTouchStart={handlePostsTouchStart}
+        onTouchMove={handlePostsTouchMove}
+        onTouchEnd={handlePostsTouchEnd}
+        onTouchCancel={handlePostsTouchEnd}
+        style={{ overscrollBehaviorY: 'contain' }}
+      >
         {thread.posts.map((post, idx) => (
           <PostItem
             key={post.id}
@@ -438,6 +626,18 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
             >
               从此楼开始阅读
             </div>
+          </div>
+        )}
+        {canPullToNextPage && (
+          <div
+            className="sticky bottom-0 z-10 flex items-center justify-center overflow-hidden border-t border-ide-border bg-ide-tab text-xs text-gray-500"
+            style={{
+              height: nextPagePullDistance > 0 ? Math.min(nextPagePullDistance, 36) : 0,
+              opacity: nextPagePullOpacity,
+              transition: 'height 180ms ease, opacity 180ms ease',
+            }}
+          >
+            <span>{nextPagePullReady ? '释放进入下一页' : '继续上滑进入下一页'}</span>
           </div>
         )}
       </div>
@@ -595,7 +795,9 @@ const PostContent = memo(function PostContent({
           try {
             const dataUrl = await fetchNativeImageDataUrl(originalUrl);
             img.src = dataUrl;
-          } catch {}
+          } catch {
+            // Keep the broken image hidden if native fallback loading also fails.
+          }
         })();
       }}
     />
@@ -636,7 +838,7 @@ const PostItem = memo(function PostItem({ post, showClientSignature, onContentCl
           fullUrl.includes('/image/smiley/') ||
           fullUrl.includes('/smiley/');
 
-        let cleanAttrs = attrs
+        const cleanAttrs = attrs
           .replace(/file\s*=\s*["'][^"']*["']/gi, '')
           .replace(/zoomfile\s*=\s*["'][^"']*["']/gi, '')
           .replace(/src\s*=\s*["'][^"']*["']/gi, '');
@@ -670,7 +872,13 @@ const PostItem = memo(function PostItem({ post, showClientSignature, onContentCl
     return processed;
   }, [showClientSignature]);
 
-  const processedContent = useMemo(() => processContent(post.content), [processContent, post.content]);
+  const processedContent = useMemo(() => {
+    const result = processContent(post.content);
+    if (post.content && post.content.trim().length > 0 && (!result || result.trim().length === 0)) {
+      console.warn(`[PostItem] Content stripped for post ${post.id} floor=${post.floor}:`, JSON.stringify(post.content.substring(0, 100)));
+    }
+    return result;
+  }, [processContent, post.content, post.id, post.floor]);
 
   return (
     <div

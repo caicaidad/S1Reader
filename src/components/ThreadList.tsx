@@ -1,15 +1,17 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { Thread, ForumSection } from '../types';
 import { useThreadList } from '../hooks/useForumScraper';
-import { Loader2, Settings, RefreshCw, Search } from 'lucide-react';
+import { BookMarked, Loader2, Settings, RefreshCw, Search } from 'lucide-react';
 import { formatNumber } from '../utils/format';
 import type { ThreadListDisplayConfig } from '../hooks/useThreadListDisplay';
+import { addThreadHistory } from '../services/threadLibrary';
 
 interface ThreadListProps {
   section: ForumSection;
   onThreadClick: (thread: Thread) => void;
   onSettingsClick?: () => void;
   onSearchClick?: () => void;
+  onLibraryClick?: () => void;
   displayConfig: ThreadListDisplayConfig;
 }
 
@@ -62,54 +64,93 @@ function setThreadListScroll(sectionId: string, scrollTop: number, lastThreadId?
   saveThreadListScrollMap(scrollMap);
 }
 
-export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchClick, displayConfig }: ThreadListProps) {
-  const { threads, loading, loadingMore, error, hasMore, refresh, loadMore } = useThreadList(section);
+function clearThreadListLastThread(sectionId: string) {
+  const scrollMap = loadThreadListScrollMap();
+  if (scrollMap[sectionId]) {
+    delete scrollMap[sectionId].lastThreadId;
+    saveThreadListScrollMap(scrollMap);
+  }
+}
+
+const THREAD_LAST_SEEN_KEY = 's1reader-thread-last-seen';
+const THREAD_LAST_SEEN_MAX = 500;
+const THREAD_LAST_SEEN_TRIM = 300;
+
+interface ThreadLastSeenEntry {
+  replies: number;
+  timestamp: number;
+}
+
+function loadThreadLastSeen(): Record<string, ThreadLastSeenEntry> {
+  try {
+    const data = localStorage.getItem(THREAD_LAST_SEEN_KEY);
+    return data ? JSON.parse(data) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveThreadLastSeen(map: Record<string, ThreadLastSeenEntry>) {
+  try {
+    const keys = Object.keys(map);
+    if (keys.length > THREAD_LAST_SEEN_MAX) {
+      const sorted = keys.sort((a, b) => map[b].timestamp - map[a].timestamp);
+      const trimmed: Record<string, ThreadLastSeenEntry> = {};
+      for (let i = 0; i < THREAD_LAST_SEEN_TRIM; i++) {
+        trimmed[sorted[i]] = map[sorted[i]];
+      }
+      map = trimmed;
+    }
+    localStorage.setItem(THREAD_LAST_SEEN_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+function getThreadLastSeenReplies(threadId: string): number | null {
+  const map = loadThreadLastSeen();
+  return map[threadId]?.replies ?? null;
+}
+
+function setThreadLastSeen(threadId: string, replies: number) {
+  const map = loadThreadLastSeen();
+  map[threadId] = { replies, timestamp: Date.now() };
+  saveThreadLastSeen(map);
+}
+
+export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchClick, onLibraryClick, displayConfig }: ThreadListProps) {
+  const { threads, loading, loadingMore, hasMore, refresh, loadMore } = useThreadList(section);
   const [trackingPull, setTrackingPull] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const startYRef = useRef(0);
   const startScrollTopRef = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
-  const hasRestoredScrollRef = useRef(false);
-
-  useEffect(() => {
-    console.log('Section changed:', section?.name);
-  }, [section]);
-
-  console.log('ThreadList rendered:', {
-    section: section?.name,
-    threadsLength: threads.length,
-    loading,
-    loadingMore,
-    error,
-    hasMore
-  });
-
-  console.log('First 3 threads:', threads.slice(0, 3));
+  const prevSectionIdRef = useRef(section.id);
+  const restoreOnceRef = useRef(false);
 
   const persistScrollPosition = useCallback((scrollTop: number) => {
     setThreadListScroll(section.id, scrollTop);
   }, [section.id]);
 
-  // 当组件挂载或section变化时，重置滚动恢复标记
+  // 切换版块时重置一次性标记
   useEffect(() => {
-    hasRestoredScrollRef.current = false;
+    if (prevSectionIdRef.current !== section.id) {
+      prevSectionIdRef.current = section.id;
+      restoreOnceRef.current = false;
+    }
   }, [section.id]);
 
-  // 当线程列表变化时，重置滚动恢复标记
+  // 恢复滚动位置：threads 就绪时执行一次
   useEffect(() => {
-    hasRestoredScrollRef.current = false;
-  }, [threads.length]);
-
-  // 当loading状态变化时，尝试恢复滚动位置
-  useEffect(() => {
+    if (restoreOnceRef.current) return;
     if (loading) return;
-    const el = containerRef.current;
-    if (!el) return;
     if (threads.length === 0) return;
 
-    // 强制重置恢复标记，确保每次loading结束后都尝试恢复滚动位置
-    hasRestoredScrollRef.current = false;
+    const el = containerRef.current;
+    if (!el) return;
+
+    restoreOnceRef.current = true;
 
     const savedScrollTop = getThreadListScroll(section.id);
     const lastOpenedThreadId = getLastOpenedThreadId(section.id);
@@ -126,13 +167,10 @@ export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchCl
       } else if (savedScrollTop > 0) {
         el.scrollTop = Math.min(savedScrollTop, maxScrollTop);
       }
-      
-      // 无论是否找到目标元素，都标记为已恢复
-      hasRestoredScrollRef.current = true;
     });
 
     return () => window.cancelAnimationFrame(frameId);
-  }, [loading, section.id, threads.length]);
+  }, [loading, threads.length, section.id]);
 
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
     const el = containerRef.current;
@@ -184,23 +222,46 @@ export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchCl
   const handleScroll = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
-    persistScrollPosition(el.scrollTop);
+    const saved = loadThreadListScrollMap()[section.id];
+    if (saved?.lastThreadId) {
+      const threadEl = el.querySelector<HTMLElement>(`[data-thread-id="${saved.lastThreadId}"]`);
+      if (threadEl) {
+        const threadCenter = threadEl.offsetTop + threadEl.offsetHeight / 2;
+        const viewCenter = el.scrollTop + el.clientHeight / 2;
+        if (Math.abs(threadCenter - viewCenter) > el.clientHeight) {
+          clearThreadListLastThread(section.id);
+          persistScrollPosition(el.scrollTop);
+        } else {
+          persistScrollPosition(el.scrollTop);
+        }
+      } else {
+        clearThreadListLastThread(section.id);
+        persistScrollPosition(el.scrollTop);
+      }
+    } else {
+      persistScrollPosition(el.scrollTop);
+    }
     
     // 检测滚动到底部，加载更多
     const { scrollTop, scrollHeight, clientHeight } = el;
     if (scrollHeight - scrollTop - clientHeight < 100 && !loadingMore && hasMore) {
       loadMore();
     }
-  }, [persistScrollPosition, loadingMore, hasMore, loadMore]);
+  }, [section.id, persistScrollPosition, loadingMore, hasMore, loadMore]);
 
   const handleThreadSelect = useCallback((thread: Thread) => {
     const el = containerRef.current;
     if (el) {
-      // 保存当前滚动位置和点击的线程ID
       setThreadListScroll(section.id, el.scrollTop, thread.id);
     }
+    setThreadLastSeen(thread.id, thread.replies);
+    addThreadHistory({
+      ...thread,
+      sectionId: section.id,
+      sectionName: section.name,
+    });
     onThreadClick(thread);
-  }, [onThreadClick, section.id]);
+  }, [onThreadClick, section.id, section.name]);
 
   const { showMeta, titleSize } = displayConfig;
   const titleClassName = titleSize === 'small'
@@ -221,30 +282,39 @@ export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchCl
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
-      <div
-        className="flex items-center justify-center text-xs text-gray-500 overflow-hidden"
-        style={{
-          height: refreshing ? 36 : pullDistance > 0 ? pullDistance : 0,
-          opacity: refreshing ? 1 : pullIndicatorOpacity,
-          transition: trackingPull ? 'none' : 'height 180ms ease, opacity 180ms ease',
-        }}
-      >
-        {refreshing ? (
-          <Loader2 size={14} className="animate-spin mr-1.5" />
-        ) : (
-          <RefreshCw
-            size={14}
-            className="mr-1.5 transition-transform"
-            style={{ transform: `rotate(${pullIndicatorRotate}deg)` }}
-          />
-        )}
-        <span>{refreshing ? '刷新中...' : pullDistance >= PULL_THRESHOLD ? '释放刷新' : '下拉刷新'}</span>
-      </div>
+      <div className="sticky top-0 z-10 bg-ide-tab border-b border-ide-border">
+        <div
+          className="flex items-center justify-center text-xs text-gray-500 overflow-hidden bg-ide-tab"
+          style={{
+            height: refreshing ? 36 : pullDistance > 0 ? pullDistance : 0,
+            opacity: refreshing ? 1 : pullIndicatorOpacity,
+            transition: trackingPull ? 'none' : 'height 180ms ease, opacity 180ms ease',
+          }}
+        >
+          {refreshing ? (
+            <Loader2 size={14} className="animate-spin mr-1.5" />
+          ) : (
+            <RefreshCw
+              size={14}
+              className="mr-1.5 transition-transform"
+              style={{ transform: `rotate(${pullIndicatorRotate}deg)` }}
+            />
+          )}
+          <span>{refreshing ? '刷新中...' : pullDistance >= PULL_THRESHOLD ? '释放刷新' : '下拉刷新'}</span>
+        </div>
 
-      <div className="divide-y divide-ide-border">
         <div className="px-2.5 py-2 bg-ide-tab flex items-center justify-between">
           <h2 className="text-lg font-bold text-ide-text-primary">{section.name}</h2>
           <div className="flex items-center gap-1">
+            {onLibraryClick && (
+              <button
+                onClick={onLibraryClick}
+                className="p-2 hover:bg-ide-border rounded transition-colors text-ide-text active:bg-ide-border"
+                title="浏览记录与收藏"
+              >
+                <BookMarked size={18} />
+              </button>
+            )}
             {onSearchClick && (
               <button
                 onClick={onSearchClick}
@@ -265,9 +335,10 @@ export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchCl
             )}
           </div>
         </div>
-        {threads.map((thread, index) => {
-          console.log(`Rendering thread ${index}:`, thread.title);
-          return (
+      </div>
+
+      <div className="divide-y divide-ide-border">
+        {threads.map((thread) => (
             <div
               key={thread.id}
               data-thread-id={thread.id}
@@ -288,24 +359,33 @@ export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchCl
                   )}
                   {thread.title}
                 </div>
-                {showMeta ? (
-                  <div className="flex items-center justify-between text-xs text-gray-500 mt-1">
-                    <span>{thread.author}</span>
-                    <span className="ml-2 whitespace-nowrap">
-                      <span className="font-medium">{formatNumber(thread.replies)}</span> 回复
-                      {thread.lastPostAuthor && <span className="ml-1.5">{thread.lastPostAuthor}</span>}
-                      {thread.lastPostTime && <span className="ml-1.5">{thread.lastPostTime}</span>}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    <span className="font-medium">{formatNumber(thread.replies)}</span> 回复
-                  </div>
-                )}
+                {(() => {
+                  const lastSeen = getThreadLastSeenReplies(thread.id);
+                  const isSeen = lastSeen !== null;
+                  const hasNew = isSeen && thread.replies > lastSeen;
+                  const replyCountClass = isSeen ? 'text-ide-accent' : '';
+                  return showMeta ? (
+                    <div className="flex items-center justify-between text-xs text-gray-500 mt-1">
+                      <span>{thread.author}</span>
+                      <span className="ml-2 whitespace-nowrap">
+                        <span className={`font-medium ${replyCountClass}`}>{formatNumber(thread.replies)}</span>
+                        <span className={replyCountClass}> 回复</span>
+                        {hasNew && <span className="text-red-500 font-medium ml-0.5">(New)</span>}
+                        {thread.lastPostAuthor && <span className="ml-1.5">{thread.lastPostAuthor}</span>}
+                        {thread.lastPostTime && <span className="ml-1.5">{thread.lastPostTime}</span>}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-gray-500 mt-0.5">
+                      <span className={`font-medium ${replyCountClass}`}>{formatNumber(thread.replies)}</span>
+                      <span className={replyCountClass}> 回复</span>
+                      {hasNew && <span className="text-red-500 font-medium ml-0.5">(New)</span>}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
-          )
-        })}
+        ))}
         {threads.length === 0 && !loading && (
           <div className="p-4 text-center text-gray-500">
             No threads found in this section

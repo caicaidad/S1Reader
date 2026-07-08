@@ -1,11 +1,23 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { ForumCategory, Thread, ThreadData, ForumSection } from '../types';
 import { loadForumIndex, loadThreadList, loadThread } from '../services/api';
 import { extractPostImageUrlsFromHtml } from '../utils/postContent';
 
 const threadListCache = new Map<string, Thread[]>();
+const threadListMetaCache = new Map<string, { currentPage: number; totalPages: number }>();
 const threadPageCache = new Map<string, ThreadData>();
 const threadPageInflight = new Map<string, Promise<ThreadData>>();
+
+function mergeThreadsUnique(existing: Thread[], incoming: Thread[]) {
+  const merged = [...existing];
+  const seen = new Set(existing.map((thread) => thread.id));
+  for (const thread of incoming) {
+    if (seen.has(thread.id)) continue;
+    seen.add(thread.id);
+    merged.push(thread);
+  }
+  return merged;
+}
 
 function getThreadPageCacheKey(url: string, page: number) {
   return `${url}::${page}`;
@@ -46,6 +58,7 @@ function preloadThreadImages(thread: ThreadData) {
 
 export function clearThreadListCache() {
   threadListCache.clear();
+  threadListMetaCache.clear();
 }
 
 export function useForumScraper() {
@@ -86,9 +99,14 @@ export function useThreadList(section: ForumSection | null) {
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [hasMore, setHasMore] = useState(true);
+  const loadedSectionRef = useRef<ForumSection | null>(null);
+  const accumulatedThreadsRef = useRef<Thread[]>([]);
+  const inflightPagesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!section) {
+      loadedSectionRef.current = null;
+      inflightPagesRef.current.clear();
       setThreads([]);
       setCurrentPage(1);
       setTotalPages(1);
@@ -99,18 +117,21 @@ export function useThreadList(section: ForumSection | null) {
       return;
     }
 
+    if (loadedSectionRef.current?.id === section.id) return;
+
+    loadedSectionRef.current = section;
+
     const cached = threadListCache.get(section.id);
+    accumulatedThreadsRef.current = cached ?? [];
     if (cached && cached.length > 0) {
+      const cachedMeta = threadListMetaCache.get(section.id) ?? { currentPage: 1, totalPages: 1 };
       setThreads(cached);
       setLoading(false);
       setLoadingMore(false);
       setError(null);
-      // 从缓存加载时，默认设置 hasMore 为 true，以便用户可以继续滚动加载更多
-      setHasMore(true);
-      // 重置 currentPage 为 1，确保 loadMore 时从正确的页面开始
-      setCurrentPage(1);
-      // 重置 totalPages 为 1，确保 loadMore 函数能够正常工作
-      setTotalPages(1);
+      setHasMore(cachedMeta.currentPage < cachedMeta.totalPages);
+      setCurrentPage(cachedMeta.currentPage);
+      setTotalPages(cachedMeta.totalPages);
       return;
     }
 
@@ -118,37 +139,55 @@ export function useThreadList(section: ForumSection | null) {
   }, [section]);
 
   const loadData = async (sec: ForumSection, page: number, replace: boolean = false) => {
+    const inflightKey = `${sec.id}:${page}:${replace ? 'replace' : 'append'}`;
+    if (inflightPagesRef.current.has(inflightKey)) return;
     // 对于加载更多的情况，即使 page 大于 totalPages，也应该继续加载
     if (page > totalPages && !replace && page > 10) return; // 防止无限加载，限制最大页数为 10
-    
+
     const cacheKey = `${sec.id}_page_${page}`;
     const cached = threadListCache.get(cacheKey);
     if (cached) {
       setError(null);
       if (replace) {
+        const cachedMeta = threadListMetaCache.get(sec.id) ?? { currentPage: page, totalPages: page };
         setThreads(cached);
-        setTotalPages(1);
-        setCurrentPage(1);
-        setHasMore(true);
+        setTotalPages(cachedMeta.totalPages);
+        setCurrentPage(page);
+        setHasMore(page < cachedMeta.totalPages);
+        accumulatedThreadsRef.current = cached;
+        threadListCache.set(sec.id, cached);
+        threadListMetaCache.set(sec.id, {
+          currentPage: page,
+          totalPages: cachedMeta.totalPages,
+        });
         setLoading(false);
         setLoadingMore(false);
       } else {
-        setThreads(prev => [...prev, ...cached]);
+        const merged = mergeThreadsUnique(accumulatedThreadsRef.current, cached);
+        setThreads(merged);
         setCurrentPage(page);
-        setHasMore(page < 10); // 限制最大页数为10
+        const cachedMeta = threadListMetaCache.get(sec.id) ?? { currentPage: page, totalPages: Math.max(page, totalPages) };
+        setHasMore(page < cachedMeta.totalPages);
+        accumulatedThreadsRef.current = merged;
+        threadListCache.set(sec.id, accumulatedThreadsRef.current);
+        threadListMetaCache.set(sec.id, {
+          currentPage: Math.max(page, cachedMeta.currentPage),
+          totalPages: cachedMeta.totalPages,
+        });
         setLoading(false);
         setLoadingMore(false);
       }
       return;
     }
 
+    inflightPagesRef.current.add(inflightKey);
     if (replace) {
       setLoading(true);
     } else {
       setLoadingMore(true);
     }
     setError(null);
-    
+
     try {
       let url = sec.url;
       if (url.includes('?')) {
@@ -156,27 +195,37 @@ export function useThreadList(section: ForumSection | null) {
       } else {
         url += `?page=${page}`;
       }
-      
+
       const data = await loadThreadList(url);
-      
+
       if (replace) {
         setThreads(data.threads);
         setTotalPages(data.totalPages);
         setCurrentPage(1);
         setHasMore(data.totalPages > 1);
+        accumulatedThreadsRef.current = data.threads;
+        threadListMetaCache.set(sec.id, {
+          currentPage: 1,
+          totalPages: data.totalPages,
+        });
       } else {
-        setThreads(prev => [...prev, ...data.threads]);
+        const merged = mergeThreadsUnique(accumulatedThreadsRef.current, data.threads);
+        setThreads(merged);
         setCurrentPage(page);
         setHasMore(page < data.totalPages);
+        accumulatedThreadsRef.current = merged;
+        threadListMetaCache.set(sec.id, {
+          currentPage: page,
+          totalPages: data.totalPages,
+        });
       }
-      
+
       threadListCache.set(cacheKey, data.threads);
-      if (replace) {
-        threadListCache.set(sec.id, data.threads);
-      }
+      threadListCache.set(sec.id, accumulatedThreadsRef.current);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load thread list');
     } finally {
+      inflightPagesRef.current.delete(inflightKey);
       setLoading(false);
       setLoadingMore(false);
     }
@@ -185,6 +234,12 @@ export function useThreadList(section: ForumSection | null) {
   const refresh = async () => {
     if (!section) return;
     threadListCache.delete(section.id);
+    threadListMetaCache.delete(section.id);
+    for (const key of [...threadListCache.keys()]) {
+      if (key.startsWith(`${section.id}_page_`)) {
+        threadListCache.delete(key);
+      }
+    }
     await loadData(section, 1, true);
   };
 
