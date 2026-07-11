@@ -21,6 +21,7 @@ const LOGIN_DEBUG_SERVER_URLS = [
 ] as const;
 const LOGIN_DEBUG_SESSION_ID = 'login-hang';
 const LOGIN_DEBUG_RUN_ID = 'pre-fix';
+const REPLY_QUOTE_TEXT_LIMIT = 64;
 const DEFAULT_REQUEST_HEADERS = {
   'X-Requested-With': 'XMLHttpRequest',
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
@@ -623,6 +624,238 @@ export async function login(
 }
 
 export { reportLoginDebug };
+
+export interface SubmitThreadReplyOptions {
+  threadId: string;
+  message: string;
+  quote?: {
+    postId: string;
+    author: string;
+    postTime: string;
+    text: string;
+  };
+}
+
+export interface SubmitThreadReplyResult {
+  success: boolean;
+  message?: string;
+}
+
+export interface ForumSmilie {
+  id: string;
+  code: string;
+  src: string;
+  width: number;
+  height: number;
+}
+
+export interface ForumSmilieCategory {
+  id: string;
+  name: string;
+  folder: string;
+  smilies: ForumSmilie[];
+}
+
+function unwrapResponseText(data: unknown): string {
+  if (typeof data === 'string') {
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed && typeof parsed === 'object' && 'data' in parsed) {
+        return String((parsed as Record<string, unknown>).data ?? '');
+      }
+    } catch {
+      // Use the original string when it is not a JSON wrapper.
+    }
+    return data;
+  }
+
+  if (data && typeof data === 'object' && 'data' in data) {
+    return String((data as Record<string, unknown>).data ?? '');
+  }
+
+  return data == null ? '' : String(data);
+}
+
+export async function loadForumSmilies(): Promise<ForumSmilieCategory[]> {
+  const js = await fetchHtml(`${FORUM_BASE_URL}/data/cache/common_smilies_var.js?AUc`);
+  const preferredFolders = ['face2017', 'carton2017', 'animal2017', 'device2017', 'goose2017', 'bundam2017'];
+  const typeById = new Map<string, { name: string; folder: string }>();
+  const typeRegex = /smilies_type\['_?(\d+)'\]\s*=\s*\['([^']*)',\s*'([^']*)'\]/g;
+  let typeMatch: RegExpExecArray | null;
+
+  while ((typeMatch = typeRegex.exec(js))) {
+    const [, id, name, folder] = typeMatch;
+    if (preferredFolders.includes(folder)) {
+      typeById.set(id, { name, folder });
+    }
+  }
+
+  const categoryMap = new Map<string, ForumSmilieCategory>();
+  for (const [id, type] of typeById) {
+    categoryMap.set(id, {
+      id,
+      name: type.name,
+      folder: type.folder,
+      smilies: [],
+    });
+  }
+
+  const pageRegex = /smilies_array\[(\d+)\]\[(\d+)\]\s*=\s*(\[\[[\s\S]*?\]\]);/g;
+  let pageMatch: RegExpExecArray | null;
+  while ((pageMatch = pageRegex.exec(js))) {
+    const [, typeId] = pageMatch;
+    const category = categoryMap.get(typeId);
+    if (!category) continue;
+
+    const entries = pageMatch[3];
+    const entryRegex = /\['([^']*)',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)'\]/g;
+    let entryMatch: RegExpExecArray | null;
+    while ((entryMatch = entryRegex.exec(entries))) {
+      const [, id, code, file, width, height] = entryMatch;
+      if (!id || !code || !file) continue;
+      const fullSrc = `https://static.stage1st.com/image/smiley/${category.folder}/${file}`;
+      category.smilies.push({
+        id,
+        code,
+        src: getProxiedImageUrl(fullSrc),
+        width: Number(width) || 20,
+        height: Number(height) || 20,
+      });
+    }
+  }
+
+  return preferredFolders
+    .map((folder) => Array.from(categoryMap.values()).find((category) => category.folder === folder))
+    .filter((category): category is ForumSmilieCategory => !!category && category.smilies.length > 0);
+}
+
+function stripHtmlText(html: string): string {
+  return cheerio.load(html).text().replace(/\s+/g, ' ').trim();
+}
+
+function parseReplyMeta(html: string): { formhash: string; fid: string } {
+  const $ = cheerio.load(html);
+  const formhash =
+    String($('input[name="formhash"]').first().val() || '') ||
+    html.match(/formhash[=:]\s*['"]?([A-Za-z0-9]+)/i)?.[1] ||
+    '';
+
+  const fastpostAction = $('#fastpostform').attr('action') || $('form[action*="action=reply"]').first().attr('action') || '';
+  const fid =
+    fastpostAction.match(/[?&]fid=(\d+)/)?.[1] ||
+    String($('input[name="fid"]').first().val() || '') ||
+    html.match(/[?&]fid=(\d+)/)?.[1] ||
+    html.match(/fid[=:]\s*['"]?(\d+)/i)?.[1] ||
+    '';
+
+  return { formhash, fid };
+}
+
+function escapeReplyQuoteText(text: string): string {
+  return text.replace(/\[/g, '［').replace(/\]/g, '］').trim();
+}
+
+function buildReplyMessage(options: SubmitThreadReplyOptions): string {
+  const message = options.message.trim();
+  if (!options.quote) return message;
+
+  const fullQuoteText = escapeReplyQuoteText(options.quote.text);
+  const quoteText = fullQuoteText.length > REPLY_QUOTE_TEXT_LIMIT
+    ? `${fullQuoteText.slice(0, REPLY_QUOTE_TEXT_LIMIT).trimEnd()}...`
+    : fullQuoteText;
+  const author = escapeReplyQuoteText(options.quote.author);
+  const postTime = escapeReplyQuoteText(options.quote.postTime);
+  const quoteHeader = `[size=2][url=forum.php?mod=redirect&goto=findpost&pid=${options.quote.postId}&ptid=${options.threadId}][color=#999999]${author} 发表于 ${postTime}[/color][/url][/size]`;
+  return `[quote]${quoteHeader}\n${quoteText}[/quote]\n\n${message}`;
+}
+
+function parseReplySubmitResult(text: string): SubmitThreadReplyResult {
+  const unwrapped = unwrapInajaxPayload(text);
+  const plainText = stripHtmlText(unwrapped);
+
+  const lower = unwrapped.toLowerCase();
+  const successSignals = [
+    'succeedhandle_fastpost',
+    'succeedhandle',
+    'post_newreply_succeed',
+    '发布成功',
+    '回复发布成功',
+  ];
+  if (successSignals.some((signal) => lower.includes(signal.toLowerCase()))) {
+    return { success: true, message: plainText || '回复已发送' };
+  }
+
+  const errorMatch =
+    unwrapped.match(/showDialog\(['"]([^'"]+)/i) ||
+    unwrapped.match(/<root><!\[CDATA\[([\s\S]*?)\]\]><\/root>/i);
+  const message = stripHtmlText(errorMatch?.[1] || unwrapped);
+  const errorSignals = ['errorhandle_', '未登录', '请先登录', '抱歉', '失败', '两次发表间隔'];
+  if (errorSignals.some((signal) => unwrapped.includes(signal))) {
+    return { success: false, message: message || '回复失败，请稍后重试' };
+  }
+
+  if (plainText && plainText.length < 160) {
+    return { success: false, message: plainText };
+  }
+
+  return { success: true, message: '回复已发送' };
+}
+
+export async function submitThreadReply(options: SubmitThreadReplyOptions): Promise<SubmitThreadReplyResult> {
+  const message = options.message.trim();
+  if (!message) {
+    return { success: false, message: '请输入回复内容' };
+  }
+
+  const threadUrl = `${FORUM_BASE_URL}/forum.php?mod=viewthread&tid=${encodeURIComponent(options.threadId)}`;
+  const threadHtml = await fetchHtml(threadUrl);
+  const { formhash, fid } = parseReplyMeta(threadHtml);
+
+  if (!formhash || !fid) {
+    return { success: false, message: '没有找到回帖参数，请确认已经登录后再试' };
+  }
+
+  const submitUrl = `${FORUM_BASE_URL}/forum.php?mod=post&action=reply&fid=${encodeURIComponent(fid)}&tid=${encodeURIComponent(options.threadId)}&replysubmit=yes&infloat=yes&handlekey=fastpost&inajax=1`;
+  const params = new URLSearchParams();
+  params.append('formhash', formhash);
+  params.append('message', buildReplyMessage(options));
+  params.append('subject', '');
+  params.append('usesig', '1');
+  params.append('posttime', String(Math.floor(Date.now() / 1000)));
+  params.append('replysubmit', 'true');
+  params.append('handlekey', 'fastpost');
+
+  const requestCookies = getRequestCookies();
+  const cookieHeader = requestCookies
+    ? Object.entries(requestCookies)
+        .map(([key, value]) => `${key}=${value}`)
+        .join('; ')
+    : '';
+
+  if (IS_NATIVE_APP) {
+    const response = await nativeRequest('POST', submitUrl, params.toString(), {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Referer: threadUrl,
+      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    });
+    return parseReplySubmitResult(unwrapResponseText(response.data));
+  }
+
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    'Content-Type': 'application/x-www-form-urlencoded',
+    Referer: threadUrl,
+  };
+  if (cookieHeader) {
+    headers['X-S1Reader-Cookie'] = cookieHeader;
+  }
+
+  const response = await axios.post(getProxiedUrl(submitUrl), params.toString(), {
+    headers,
+    withCredentials: true,
+  });
+  return parseReplySubmitResult(unwrapResponseText(response.data));
+}
 
 export async function loadForumIndex(): Promise<ForumCategory[]> {
   const html = await fetchHtml('');

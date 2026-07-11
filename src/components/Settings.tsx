@@ -37,6 +37,10 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
     setMimoVoice,
     autoSwitchVoice,
     setAutoSwitchVoice,
+    mimoRandomVoiceIds,
+    setMimoRandomVoiceIds,
+    androidRandomVoiceIds,
+    setAndroidRandomVoiceIds,
   } = useSpeechSettings();
   const { state, dispatch } = useApp();
   const isNativeApp = ['android', 'ios'].includes(Capacitor.getPlatform());
@@ -72,9 +76,25 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
     }
   };
 
+  const toggleMimoRandomVoice = (voiceId: string) => {
+    setMimoRandomVoiceIds(
+      mimoRandomVoiceIds.includes(voiceId)
+        ? mimoRandomVoiceIds.filter((id) => id !== voiceId)
+        : [...mimoRandomVoiceIds, voiceId]
+    );
+  };
+
+  const toggleAndroidRandomVoice = (voiceId: string) => {
+    setAndroidRandomVoiceIds(
+      androidRandomVoiceIds.includes(voiceId)
+        ? androidRandomVoiceIds.filter((id) => id !== voiceId)
+        : [...androidRandomVoiceIds, voiceId]
+    );
+  };
+
   return (
     <div className="flex flex-col h-full bg-ide-bg">
-      <div className="p-3 border-b border-ide-border bg-ide-tab flex items-center gap-2">
+      <div className="p-3 border-b border-ide-border app-chrome-bar flex items-center gap-2">
         <button
           onClick={onClose}
           className="p-2 -ml-1 hover:bg-ide-border rounded transition-colors text-ide-text active:bg-ide-border"
@@ -135,10 +155,10 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
                   <button
                     key={option.value}
                     onClick={() => onUpdateDisplayConfig({ titleSize: option.value as 'small' | 'medium' | 'large' })}
-                    className={`flex-1 rounded-lg border px-3 py-2 text-sm transition-colors ${
+                    className={`settings-option flex-1 rounded-lg border px-3 py-2 text-sm transition-colors ${
                       displayConfig.titleSize === option.value
-                        ? 'bg-ide-accent/15 border-ide-accent text-ide-accent'
-                        : 'bg-ide-tab border-ide-border text-ide-text hover:bg-ide-border'
+                        ? 'settings-option--active'
+                        : ''
                     }`}
                   >
                     {option.label}
@@ -154,10 +174,10 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
               <div className="flex flex-col gap-2">
                 <button
                   onClick={() => setEngine('native')}
-                  className={`w-full px-3 py-2 rounded-lg text-sm transition-colors border ${
+                  className={`settings-option w-full px-3 py-2 rounded-lg text-sm transition-colors border ${
                     engine === 'native'
-                      ? 'bg-ide-accent/15 border-ide-accent text-ide-accent'
-                      : 'bg-ide-tab border-ide-border text-ide-text hover:bg-ide-border'
+                      ? 'settings-option--active'
+                      : ''
                   }`}
                 >
                   <div className="flex items-center gap-1.5">
@@ -169,10 +189,10 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
                 <button
                   onClick={() => setEngine('edge-tts')}
                   disabled={isNativeApp}
-                  className={`w-full px-3 py-2 rounded-lg text-sm transition-colors border ${
+                  className={`settings-option w-full px-3 py-2 rounded-lg text-sm transition-colors border ${
                     engine === 'edge-tts'
-                      ? 'bg-ide-accent/15 border-ide-accent text-ide-accent'
-                      : 'bg-ide-tab border-ide-border text-ide-text hover:bg-ide-border'
+                      ? 'settings-option--active'
+                      : ''
                   } ${isNativeApp ? 'opacity-50 cursor-not-allowed' : ''}`}
                 >
                   <div className="flex items-center gap-1.5">
@@ -183,10 +203,10 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
                 </button>
                 <button
                   onClick={() => setEngine('mimo-tts')}
-                  className={`w-full px-3 py-2 rounded-lg text-sm transition-colors border ${
+                  className={`settings-option w-full px-3 py-2 rounded-lg text-sm transition-colors border ${
                     engine === 'mimo-tts'
-                      ? 'bg-ide-accent/15 border-ide-accent text-ide-accent'
-                      : 'bg-ide-tab border-ide-border text-ide-text hover:bg-ide-border'
+                      ? 'settings-option--active'
+                      : ''
                   }`}
                 >
                   <div className="flex items-center gap-1.5">
@@ -202,7 +222,7 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
                   <select
                     value={mimoVoice}
                     onChange={(e) => setMimoVoice(e.target.value)}
-                    className="w-full rounded border border-ide-border bg-ide-tab px-3 py-2 text-sm text-ide-text-primary"
+                    className="settings-control w-full rounded border border-ide-border px-3 py-2 text-sm text-ide-text-primary"
                   >
                     {MIMO_VOICES.map((voice) => (
                       <option key={voice.id} value={voice.id}>
@@ -230,7 +250,7 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
                     value={androidVoiceId || ''}
                     onChange={(e) => setAndroidVoiceId(e.target.value || null)}
                     disabled={androidVoicesLoading || androidVoices.length === 0}
-                    className="w-full rounded border border-ide-border bg-ide-tab px-3 py-2 text-sm text-ide-text-primary disabled:opacity-60"
+                    className="settings-control w-full rounded border border-ide-border px-3 py-2 text-sm text-ide-text-primary disabled:opacity-60"
                   >
                     {androidVoices.length === 0 ? (
                       <option value="">{androidVoicesLoading ? '正在读取系统语音...' : '未发现可用中文语音'}</option>
@@ -245,13 +265,75 @@ export function Settings({ onClose, allSections, tabBarConfig, onReorderSections
                 </div>
               )}
 
-              {(engine === 'mimo-tts' || (engine === 'native' && androidVoices.length > 1)) && (
-                <SettingsToggleRow
-                  label="自动切换朗读人声"
-                  description="连续阅读时，每读新楼层随机更换一个音色"
-                  checked={autoSwitchVoice}
-                  onChange={setAutoSwitchVoice}
-                />
+              {(engine === 'mimo-tts' || (engine === 'native' && isAndroidApp)) && (
+                <>
+                  <SettingsToggleRow
+                    label="自动切换朗读人声"
+                    description="连续阅读时，每读新楼层随机更换一个音色"
+                    checked={autoSwitchVoice}
+                    onChange={setAutoSwitchVoice}
+                  />
+                  {autoSwitchVoice && engine === 'mimo-tts' && (
+                    <div className="px-4 pb-3">
+                      <div className="mb-2 text-xs text-gray-500">
+                        随机候选人声 {mimoRandomVoiceIds.length}/{MIMO_VOICES.length}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {MIMO_VOICES.map((voice) => {
+                          const checked = mimoRandomVoiceIds.includes(voice.id);
+                          return (
+                            <label
+                              key={voice.id}
+                              className={`settings-option flex items-center gap-2 rounded border px-3 py-2 text-sm transition-colors ${checked ? 'settings-option--active' : ''}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleMimoRandomVoice(voice.id)}
+                                className="h-4 w-4 accent-ide-accent"
+                              />
+                              <span className="min-w-0 flex-1 truncate">{voice.name}</span>
+                              <span className="text-xs opacity-60">{voice.gender}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  {autoSwitchVoice && engine === 'native' && isAndroidApp && (
+                    <div className="px-4 pb-3">
+                      <div className="mb-2 text-xs text-gray-500">
+                        随机候选人声 {androidRandomVoiceIds.length}/{androidVoices.length}
+                      </div>
+                      {androidVoices.length === 0 ? (
+                        <div className="settings-option rounded border px-3 py-2 text-sm text-gray-500">
+                          {androidVoicesLoading ? '正在读取系统语音...' : '未发现可用中文语音，可以点上方刷新列表重试'}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {androidVoices.map((voice) => {
+                            const checked = androidRandomVoiceIds.includes(voice.id);
+                            return (
+                              <label
+                                key={voice.id}
+                                className={`settings-option flex items-center gap-2 rounded border px-3 py-2 text-sm transition-colors ${checked ? 'settings-option--active' : ''}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleAndroidRandomVoice(voice.id)}
+                                  className="h-4 w-4 accent-ide-accent"
+                                />
+                                <span className="min-w-0 flex-1 truncate">{voice.name}</span>
+                                <span className="text-xs opacity-60">{voice.isNetworkConnectionRequired ? '高质量' : '本地'}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </SettingsGroup>
@@ -482,7 +564,7 @@ function SectionReorderList({
       <div
         ref={visibleZoneRef}
         className={`space-y-1 rounded border-2 border-dashed p-2 transition-colors ${
-          overZone === 'visible' && dragId ? 'border-ide-accent bg-ide-accent/5' : 'border-transparent'
+          overZone === 'visible' && dragId ? 'settings-reorder-dropzone--active' : 'border-transparent'
         }`}
       >
         {orderedSections.map((section) => {
@@ -496,8 +578,8 @@ function SectionReorderList({
                 isDragSource
                   ? 'opacity-40 border-ide-accent scale-[0.98]'
                   : isDragTarget
-                    ? 'border-ide-accent bg-ide-accent/10'
-                    : 'border-ide-border bg-ide-tab'
+                    ? 'settings-reorder-item--target'
+                    : 'settings-reorder-item'
               }`}
             >
               <span className="flex-1 text-sm text-ide-text-primary truncate">{section.name}</span>
@@ -520,7 +602,7 @@ function SectionReorderList({
         ref={hideZoneRef}
         className={`mt-2 rounded border-2 border-dashed transition-colors min-h-[48px] p-2 ${
           overZone === 'hidden' && dragId && selectedIds.includes(dragId)
-            ? 'border-ide-accent bg-ide-accent/5'
+            ? 'settings-reorder-dropzone--active'
             : 'border-ide-border/50'
         }`}
       >
@@ -540,8 +622,8 @@ function SectionReorderList({
                     isDragSource
                       ? 'opacity-30 border-ide-accent'
                       : isDragTarget
-                        ? 'border-ide-accent bg-ide-accent/10 opacity-100'
-                        : 'border-ide-border bg-ide-tab'
+                        ? 'settings-reorder-item--target opacity-100'
+                        : 'settings-reorder-item'
                   }`}
                 >
                   <span className="flex-1 text-sm text-ide-text truncate">{section.name}</span>
@@ -720,7 +802,7 @@ function LoginForm({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="bg-ide-bg border border-ide-border rounded-lg w-full max-w-md p-6 relative mx-4">
+      <div className="login-dialog bg-ide-bg border border-ide-border rounded-lg p-6 relative">
         <button
           onClick={onClose}
           className="absolute top-4 right-4 p-1 hover:bg-ide-border rounded"
@@ -743,7 +825,7 @@ function LoginForm({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full px-3 py-2 bg-ide-tab border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
+              className="login-dialog-input w-full px-3 py-2 border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
               required
             />
           </div>
@@ -754,7 +836,7 @@ function LoginForm({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3 py-2 bg-ide-tab border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
+              className="login-dialog-input w-full px-3 py-2 border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
               required
             />
           </div>
@@ -767,7 +849,7 @@ function LoginForm({ onSuccess, onClose }: { onSuccess: () => void; onClose: () 
                   type="text"
                   value={seccode}
                   onChange={(e) => setSeccode(e.target.value)}
-                  className="flex-1 px-3 py-2 bg-ide-tab border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
+                  className="login-dialog-input flex-1 px-3 py-2 border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
                   required
                 />
                 <img

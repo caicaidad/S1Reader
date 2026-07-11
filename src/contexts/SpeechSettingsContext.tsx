@@ -7,6 +7,8 @@ const SPEECH_ENGINE_KEY = 'speech-engine';
 const ANDROID_VOICE_KEY = 'android-tts-voice';
 const MIMO_VOICE_KEY = 'mimo-tts-voice';
 const AUTO_SWITCH_VOICE_KEY = 'auto-switch-voice';
+const MIMO_RANDOM_VOICE_IDS_KEY = 'mimo-random-voice-ids';
+const ANDROID_RANDOM_VOICE_IDS_KEY = 'android-random-voice-ids';
 
 export const MIMO_VOICES = [
   { id: '冰糖', name: '冰糖', lang: '中文', gender: '女' },
@@ -31,6 +33,10 @@ interface SpeechSettingsContextType {
   setMimoVoice: (voice: string) => void;
   autoSwitchVoice: boolean;
   setAutoSwitchVoice: (value: boolean) => void;
+  mimoRandomVoiceIds: string[];
+  setMimoRandomVoiceIds: (voiceIds: string[]) => void;
+  androidRandomVoiceIds: string[];
+  setAndroidRandomVoiceIds: (voiceIds: string[]) => void;
 }
 
 const SpeechSettingsContext = createContext<SpeechSettingsContextType>({
@@ -45,6 +51,10 @@ const SpeechSettingsContext = createContext<SpeechSettingsContextType>({
   setMimoVoice: () => {},
   autoSwitchVoice: false,
   setAutoSwitchVoice: () => {},
+  mimoRandomVoiceIds: [],
+  setMimoRandomVoiceIds: () => {},
+  androidRandomVoiceIds: [],
+  setAndroidRandomVoiceIds: () => {},
 });
 
 const IS_ANDROID_APP = Capacitor.getPlatform() === 'android';
@@ -63,6 +73,21 @@ function scoreAndroidVoice(voice: VoiceInfo): number {
   return score;
 }
 
+function readStoredStringArray(key: string): string[] | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredStringArray(key: string, values: string[]) {
+  localStorage.setItem(key, JSON.stringify(Array.from(new Set(values))));
+}
+
 export function SpeechSettingsProvider({ children }: { children: ReactNode }) {
   const [engine, setEngine] = useState<SpeechEngine>(() => {
     const saved = localStorage.getItem(SPEECH_ENGINE_KEY);
@@ -78,6 +103,15 @@ export function SpeechSettingsProvider({ children }: { children: ReactNode }) {
   });
   const [autoSwitchVoice, setAutoSwitchVoiceState] = useState<boolean>(() => {
     return localStorage.getItem(AUTO_SWITCH_VOICE_KEY) === 'true';
+  });
+  const [mimoRandomVoiceIds, setMimoRandomVoiceIdsState] = useState<string[]>(() => {
+    const validIds = new Set<string>(MIMO_VOICES.map((voice) => voice.id));
+    const saved = readStoredStringArray(MIMO_RANDOM_VOICE_IDS_KEY);
+    return saved ? saved.filter((id) => validIds.has(id)) : MIMO_VOICES.map((voice) => voice.id);
+  });
+  const [androidRandomVoiceIds, setAndroidRandomVoiceIdsState] = useState<string[]>(() => {
+    if (!IS_ANDROID_APP) return [];
+    return readStoredStringArray(ANDROID_RANDOM_VOICE_IDS_KEY) || [];
   });
   const [androidVoices, setAndroidVoices] = useState<VoiceInfo[]>([]);
   const [androidVoicesLoading, setAndroidVoicesLoading] = useState(IS_ANDROID_APP);
@@ -106,6 +140,18 @@ export function SpeechSettingsProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(AUTO_SWITCH_VOICE_KEY, String(value));
   }, []);
 
+  const setMimoRandomVoiceIds = useCallback((voiceIds: string[]) => {
+    const validIds = new Set<string>(MIMO_VOICES.map((voice) => voice.id));
+    const nextIds = voiceIds.filter((id) => validIds.has(id));
+    setMimoRandomVoiceIdsState(nextIds);
+    writeStoredStringArray(MIMO_RANDOM_VOICE_IDS_KEY, nextIds);
+  }, []);
+
+  const setAndroidRandomVoiceIds = useCallback((voiceIds: string[]) => {
+    setAndroidRandomVoiceIdsState(voiceIds);
+    writeStoredStringArray(ANDROID_RANDOM_VOICE_IDS_KEY, voiceIds);
+  }, []);
+
   const refreshAndroidVoices = useCallback(async () => {
     if (!IS_ANDROID_APP) return;
     setAndroidVoicesLoading(true);
@@ -117,6 +163,16 @@ export function SpeechSettingsProvider({ children }: { children: ReactNode }) {
         .sort((a, b) => scoreAndroidVoice(b) - scoreAndroidVoice(a) || a.name.localeCompare(b.name));
 
       setAndroidVoices(chineseVoices);
+      setAndroidRandomVoiceIdsState((current) => {
+        const validIds = new Set(chineseVoices.map((voice) => voice.id));
+        const saved = readStoredStringArray(ANDROID_RANDOM_VOICE_IDS_KEY);
+        const source = saved ?? current;
+        const nextIds = source.length > 0
+          ? source.filter((id) => validIds.has(id))
+          : chineseVoices.map((voice) => voice.id);
+        writeStoredStringArray(ANDROID_RANDOM_VOICE_IDS_KEY, nextIds);
+        return nextIds;
+      });
       setAndroidVoiceIdState((current) => {
         const nextId = chineseVoices.some((voice) => voice.id === current)
           ? current
@@ -152,7 +208,11 @@ export function SpeechSettingsProvider({ children }: { children: ReactNode }) {
     setMimoVoice,
     autoSwitchVoice,
     setAutoSwitchVoice,
-  }), [engine, androidVoiceId, setAndroidVoiceId, androidVoices, androidVoicesLoading, refreshAndroidVoices, mimoVoice, setMimoVoice, autoSwitchVoice, setAutoSwitchVoice]);
+    mimoRandomVoiceIds,
+    setMimoRandomVoiceIds,
+    androidRandomVoiceIds,
+    setAndroidRandomVoiceIds,
+  }), [engine, androidVoiceId, setAndroidVoiceId, androidVoices, androidVoicesLoading, refreshAndroidVoices, mimoVoice, setMimoVoice, autoSwitchVoice, setAutoSwitchVoice, mimoRandomVoiceIds, setMimoRandomVoiceIds, androidRandomVoiceIds, setAndroidRandomVoiceIds]);
 
   return (
     <SpeechSettingsContext.Provider value={value}>

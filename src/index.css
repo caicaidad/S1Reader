@@ -72,6 +72,14 @@
     @apply p-3 border-b border-ide-border hover:bg-ide-tab transition-colors cursor-pointer;
   }
 
+  .thread-item:hover {
+    background: var(--color-navigation-selected, #cdd5be);
+  }
+
+  .thread-item:active {
+    background: var(--color-navigation-selected, #cdd5be);
+  }
+
   .post {
     @apply p-4 border-b border-ide-border;
   }

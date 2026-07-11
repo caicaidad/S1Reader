@@ -3,6 +3,10 @@
   --color-sidebar: #CCCC99;
   --color-tab: #CCCC99;
   --color-tab-active: #FEFEE9;
+  --color-navigation-chrome: #DFE4D3;
+  --color-navigation-selected: #CDD5BE;
+  --color-navigation-hover: #D5DCC8;
+  --color-navigation-pressed: #CBD4BD;
   --color-border: #DCE4EB;
   --color-text: #555;
   --color-text-primary: #333;

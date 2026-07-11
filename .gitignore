@@ -8,6 +8,7 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+.pnpm-store/
 dist
 dist-ssr
 .tmp/
@@ -16,6 +17,9 @@ tmp-*
 debug-*.md
 *.ndjson
 *.local
+login_post_response.txt
+mimo*_test.wav
+screenshot*.png
 
 # Editor directories and files
 .vscode/*

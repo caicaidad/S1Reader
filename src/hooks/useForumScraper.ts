@@ -61,6 +61,26 @@ export function clearThreadListCache() {
   threadListMetaCache.clear();
 }
 
+export function clearThreadPageCache(url?: string) {
+  if (!url) {
+    threadPageCache.clear();
+    threadPageInflight.clear();
+    return;
+  }
+
+  const prefix = `${url}::`;
+  for (const key of Array.from(threadPageCache.keys())) {
+    if (key.startsWith(prefix)) {
+      threadPageCache.delete(key);
+    }
+  }
+  for (const key of Array.from(threadPageInflight.keys())) {
+    if (key.startsWith(prefix)) {
+      threadPageInflight.delete(key);
+    }
+  }
+}
+
 export function useForumScraper() {
   const [categories, setCategories] = useState<ForumCategory[]>([]);
   const [loading, setLoading] = useState(true);
@@ -259,7 +279,7 @@ export function useThreadList(section: ForumSection | null) {
   };
 }
 
-export function useThread(url: string, page: number = 1) {
+export function useThread(url: string, page: number = 1, reloadKey: number = 0) {
   const [thread, setThread] = useState<ThreadData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -321,7 +341,7 @@ export function useThread(url: string, page: number = 1) {
     return () => {
       cancelled = true;
     };
-  }, [url, page]);
+  }, [url, page, reloadKey]);
 
   return {
     thread,

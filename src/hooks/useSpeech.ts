@@ -81,6 +81,24 @@ function getChineseVoice(): SpeechSynthesisVoice | null {
     || null;
 }
 
+function waitForSpeechVoices(timeoutMs = 1200): Promise<void> {
+  if (typeof speechSynthesis === 'undefined') return Promise.resolve();
+  if (speechSynthesis.getVoices().length > 0) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      speechSynthesis.onvoiceschanged = null;
+      resolve();
+    }, timeoutMs);
+
+    speechSynthesis.onvoiceschanged = () => {
+      window.clearTimeout(timer);
+      speechSynthesis.onvoiceschanged = null;
+      resolve();
+    };
+  });
+}
+
 async function fetchMiMoAudio(text: string, voice: string): Promise<string> {
   if (IS_ANDROID_APP) {
     const mimoApiKey = import.meta.env.VITE_MIMO_API_KEY;
@@ -172,7 +190,7 @@ export function useSpeech(
   const [playbackCycle, setPlaybackCycle] = useState(0);
   const [ttsHelpMessage, setTtsHelpMessage] = useState<string | null>(null);
   const [ttsAvailable, setTtsAvailable] = useState<boolean>(!IS_ANDROID_APP);
-  const { engine, androidVoiceId, androidVoices, mimoVoice, autoSwitchVoice } = useSpeechSettings();
+  const { engine, androidVoiceId, androidVoices, mimoVoice, autoSwitchVoice, mimoRandomVoiceIds, androidRandomVoiceIds } = useSpeechSettings();
   const stateRef = useRef(state);
   const indexRef = useRef(currentPostIndex);
   const postsRef = useRef(posts);
@@ -380,7 +398,9 @@ export function useSpeech(
     setPlaybackCycle((cycle) => cycle + 1);
   }, [currentPage, cancelCurrentPlayback]);
 
-  const speakNative = useCallback((text: string): Promise<void> => {
+  const speakNative = useCallback(async (text: string): Promise<void> => {
+    await waitForSpeechVoices();
+
     return new Promise((resolve, reject) => {
       const utterance = new SpeechSynthesisUtterance(text);
       const voice = getChineseVoice();
@@ -395,7 +415,11 @@ export function useSpeech(
           resolve();
         }
       };
-      speechSynthesis.speak(utterance);
+      try {
+        speechSynthesis.speak(utterance);
+      } catch (error) {
+        reject(error);
+      }
     });
   }, []);
 
@@ -467,6 +491,7 @@ export function useSpeech(
     if (!response.ok) throw new Error('TTS request failed');
 
     const blob = await response.blob();
+    if (blob.size === 0) throw new Error('Edge TTS returned empty audio');
     const url = URL.createObjectURL(blob);
 
     return new Promise((resolve, reject) => {
@@ -482,7 +507,14 @@ export function useSpeech(
         audioRef.current = null;
         reject(new Error('Audio playback failed'));
       };
-      audio.play();
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        void playPromise.catch((error) => {
+          URL.revokeObjectURL(url);
+          audioRef.current = null;
+          reject(error instanceof Error ? error : new Error('Audio play rejected'));
+        });
+      }
     });
   }, []);
 
@@ -685,8 +717,12 @@ export function useSpeech(
     const contentText = extractReadableTextFromPostHtml(post.content, showClientSignature);
     const text = contentText ? `${floorText}。${contentText}` : floorText;
     const lockedVoice = preSelectedVoicesRef.current.get(index);
+    const mimoVoicePool = MIMO_VOICES
+      .map((voiceItem) => voiceItem.id)
+      .filter((voiceId) => mimoRandomVoiceIds.includes(voiceId));
+    const randomPool = mimoVoicePool.length > 0 ? mimoVoicePool : [mimoVoice];
     const voice = autoSwitchVoice
-      ? (lockedVoice ?? MIMO_VOICES[Math.floor(Math.random() * MIMO_VOICES.length)].id)
+      ? (lockedVoice ?? randomPool[Math.floor(Math.random() * randomPool.length)])
       : mimoVoice;
     if (autoSwitchVoice && !lockedVoice) {
       preSelectedVoicesRef.current.set(index, voice);
@@ -704,7 +740,7 @@ export function useSpeech(
     });
     // #endregion
     return { text, voice };
-  }, [showClientSignature, autoSwitchVoice, mimoVoice]);
+  }, [showClientSignature, autoSwitchVoice, mimoVoice, mimoRandomVoiceIds]);
 
   const prefetchUpcomingFloors = useCallback((currentIndex: number) => {
     const gen = fetchGenerationRef.current;
@@ -764,79 +800,89 @@ export function useSpeech(
         const info = getPostText(index);
         if (!info) return;
 
-        const cacheKey = `${index}:${info.voice}`;
-        let blobUrl = audioCacheRef.current.get(cacheKey);
-        // #region debug-point A:cache-check
-        reportSpeechDebug('A', 'useSpeech.ts:speakPost:cache-check', 'MiMo cache lookup', {
-          index,
-          sessionId,
-          cacheKey,
-          cacheHit: !!blobUrl,
-          cacheSize: audioCacheRef.current.size,
-          voice: info.voice,
-        });
-        // #endregion
-        if (blobUrl) {
-          audioCacheRef.current.delete(cacheKey);
-        } else {
-          blobUrl = await fetchMiMoAudio(info.text, info.voice);
-        }
-        preSelectedVoicesRef.current.delete(index);
-
-        if (playbackSessionRef.current !== sessionId) return;
-
-        prefetchUpcomingFloors(index);
-        // #region debug-point D:play-audio-start
-        reportSpeechDebug('D', 'useSpeech.ts:speakPost:play', 'Start playing MiMo audio', {
-          index,
-          sessionId,
-          cacheKey,
-          voice: info.voice,
-        });
-        // #endregion
-        let playbackCompleted = false;
-        let playbackAttempt = 0;
-        let playbackUrl: string = blobUrl;
-        while (!playbackCompleted) {
-          try {
-            await playAudioUrl(playbackUrl);
-            playbackCompleted = true;
-          } catch (error) {
-            const recoverable = isRecoverableMiMoPlaybackError(error);
-            // #region debug-point E:mimo-playback-attempt-fail
-            reportSpeechDebug('E', 'useSpeech.ts:speakPost:playback-attempt', 'MiMo playback attempt failed', {
-              index,
-              sessionId,
-              cacheKey,
-              voice: info.voice,
-              playbackAttempt,
-              recoverable,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            // #endregion
-            if (!recoverable || playbackAttempt >= MIMO_PLAYBACK_RETRY_COUNT) {
-              throw error;
-            }
-            playbackAttempt += 1;
-            playbackUrl = await fetchMiMoAudio(info.text, info.voice);
-            // #region debug-point D:mimo-playback-retry
-            reportSpeechDebug('D', 'useSpeech.ts:speakPost:playback-retry', 'Retry MiMo playback after watchdog failure', {
-              index,
-              sessionId,
-              cacheKey,
-              voice: info.voice,
-              playbackAttempt,
-            });
-            // #endregion
+        try {
+          const cacheKey = `${index}:${info.voice}`;
+          let blobUrl = audioCacheRef.current.get(cacheKey);
+          // #region debug-point A:cache-check
+          reportSpeechDebug('A', 'useSpeech.ts:speakPost:cache-check', 'MiMo cache lookup', {
+            index,
+            sessionId,
+            cacheKey,
+            cacheHit: !!blobUrl,
+            cacheSize: audioCacheRef.current.size,
+            voice: info.voice,
+          });
+          // #endregion
+          if (blobUrl) {
+            audioCacheRef.current.delete(cacheKey);
+          } else {
+            blobUrl = await fetchMiMoAudio(info.text, info.voice);
           }
+          preSelectedVoicesRef.current.delete(index);
+
+          if (playbackSessionRef.current !== sessionId) return;
+
+          prefetchUpcomingFloors(index);
+          // #region debug-point D:play-audio-start
+          reportSpeechDebug('D', 'useSpeech.ts:speakPost:play', 'Start playing MiMo audio', {
+            index,
+            sessionId,
+            cacheKey,
+            voice: info.voice,
+          });
+          // #endregion
+          let playbackCompleted = false;
+          let playbackAttempt = 0;
+          let playbackUrl: string = blobUrl;
+          while (!playbackCompleted) {
+            try {
+              await playAudioUrl(playbackUrl);
+              playbackCompleted = true;
+            } catch (error) {
+              const recoverable = isRecoverableMiMoPlaybackError(error);
+              // #region debug-point E:mimo-playback-attempt-fail
+              reportSpeechDebug('E', 'useSpeech.ts:speakPost:playback-attempt', 'MiMo playback attempt failed', {
+                index,
+                sessionId,
+                cacheKey,
+                voice: info.voice,
+                playbackAttempt,
+                recoverable,
+                error: error instanceof Error ? error.message : String(error),
+              });
+              // #endregion
+              if (!recoverable || playbackAttempt >= MIMO_PLAYBACK_RETRY_COUNT) {
+                throw error;
+              }
+              playbackAttempt += 1;
+              playbackUrl = await fetchMiMoAudio(info.text, info.voice);
+              // #region debug-point D:mimo-playback-retry
+              reportSpeechDebug('D', 'useSpeech.ts:speakPost:playback-retry', 'Retry MiMo playback after watchdog failure', {
+                index,
+                sessionId,
+                cacheKey,
+                voice: info.voice,
+                playbackAttempt,
+              });
+              // #endregion
+            }
+          }
+        } catch (error) {
+          if (IS_NATIVE_APP) throw error;
+          setTtsHelpMessage(error instanceof Error && error.message.includes('MIMO_API_KEY')
+            ? 'MiMo 未配置 API Key，PC 预览已临时改用浏览器内置语音。'
+            : 'MiMo 语音暂时不可用，PC 预览已临时改用浏览器内置语音。');
+          if (playbackSessionRef.current !== sessionId) return;
+          await speakNative(info.text);
         }
       } else if (IS_ANDROID_APP) {
         const post = postsRef.current[index];
         const floorText = post.floor ? `第${post.floor}楼` : `第${index + 1}楼`;
         const contentText = extractReadableTextFromPostHtml(post.content, showClientSignature);
         const fullText = contentText ? `${floorText}。${contentText}` : floorText;
-        const androidVoiceToUse = autoSwitchVoice && androidVoices.length > 1
-          ? androidVoices[Math.floor(Math.random() * androidVoices.length)].id
+        const androidVoicePool = androidVoices.filter((voice) => androidRandomVoiceIds.includes(voice.id));
+        const androidVoiceToUse = autoSwitchVoice && androidVoicePool.length > 0
+          ? androidVoicePool[Math.floor(Math.random() * androidVoicePool.length)].id
           : undefined;
         if (playbackSessionRef.current !== sessionId) return;
         await speakAndroidNative(fullText, androidVoiceToUse);
@@ -849,7 +895,13 @@ export function useSpeech(
         if (engine === 'native' || IS_NATIVE_APP) {
           await speakNative(fullText);
         } else {
-          await speakEdgeTTS(fullText);
+          try {
+            await speakEdgeTTS(fullText);
+          } catch (error) {
+            setTtsHelpMessage('Edge TTS 暂时不可用，PC 预览已临时改用浏览器内置语音。');
+            if (playbackSessionRef.current !== sessionId) return;
+            await speakNative(fullText);
+          }
         }
       }
 
@@ -893,7 +945,7 @@ export function useSpeech(
       // #endregion
       stop();
     }
-  }, [engine, showClientSignature, autoSwitchVoice, androidVoices, mimoVoice, getPostText, prefetchUpcomingFloors, playAudioUrl, speakAndroidNative, speakNative, speakEdgeTTS, stop]);
+  }, [engine, showClientSignature, autoSwitchVoice, androidVoices, androidRandomVoiceIds, mimoVoice, getPostText, prefetchUpcomingFloors, playAudioUrl, speakAndroidNative, speakNative, speakEdgeTTS, stop]);
 
   useEffect(() => {
     console.log('useSpeech useEffect triggered:', { state, waitingNextPage, currentPostIndex, postsLength: posts.length, playbackCycle });
@@ -918,6 +970,7 @@ export function useSpeech(
     }
     stateRef.current = 'playing';
     playbackSessionRef.current += 1;
+    setTtsHelpMessage(null);
     setState('playing');
     setWaitingNextPage(false);
     nextPageTargetRef.current = null;

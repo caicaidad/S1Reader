@@ -98,7 +98,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
       className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
       onClick={handleOverlayClick}
     >
-      <div className="bg-ide-bg border border-ide-border rounded-lg w-full max-w-md p-6 relative">
+      <div className="login-dialog bg-ide-bg border border-ide-border rounded-lg p-6 relative">
         <button
           onClick={handleClose}
           className="absolute top-4 right-4 p-1 hover:bg-ide-border rounded"
@@ -123,7 +123,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full px-3 py-2 bg-ide-tab border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
+              className="login-dialog-input w-full px-3 py-2 border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
               required
             />
           </div>
@@ -136,7 +136,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3 py-2 bg-ide-tab border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
+              className="login-dialog-input w-full px-3 py-2 border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
               required
             />
           </div>
@@ -151,7 +151,7 @@ export function LoginModal({ open, onClose }: LoginModalProps) {
                   type="text"
                   value={seccode}
                   onChange={(e) => setSeccode(e.target.value)}
-                  className="flex-1 px-3 py-2 bg-ide-tab border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
+                  className="login-dialog-input flex-1 px-3 py-2 border border-ide-border rounded text-ide-text-primary focus:outline-none focus:border-ide-accent"
                   required
                 />
                 <img

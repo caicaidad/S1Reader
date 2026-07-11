@@ -82,7 +82,7 @@ export function SearchView({ onClose, onThreadClick, displayConfig }: SearchView
 
   return (
     <div className="flex flex-col h-full bg-ide-bg">
-      <div className="p-3 border-b border-ide-border bg-ide-tab flex items-center gap-2">
+      <div className="p-3 border-b border-ide-border app-chrome-bar flex items-center gap-2">
         <button
           onClick={onClose}
           className="p-2 -ml-1 hover:bg-ide-border rounded transition-colors text-ide-text active:bg-ide-border"

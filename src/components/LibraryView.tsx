@@ -80,7 +80,7 @@ export function LibraryView({ onClose, onThreadClick, displayConfig, historyReco
 
   return (
     <div className="flex flex-col h-full bg-ide-bg">
-      <div className="library-view__header border-b border-ide-border bg-ide-tab">
+      <div className="library-view__header border-b border-ide-border app-chrome-bar">
         <div className="library-view__top-row relative flex items-center justify-center px-3">
           <button
             onClick={onClose}
@@ -89,15 +89,15 @@ export function LibraryView({ onClose, onThreadClick, displayConfig, historyReco
           >
             <ArrowLeft size={20} />
           </button>
-          <div className="inline-flex rounded-xl bg-ide-border/70 p-0.5">
+          <div className="library-mode-tabs">
             <button
-              className={`px-8 py-1.5 rounded-lg text-base transition-colors focus:outline-none ${mode === 'history' ? 'bg-ide-bg text-ide-text-primary shadow-sm' : 'text-ide-text'}`}
+              className={`library-mode-tab${mode === 'history' ? ' library-mode-tab--active' : ''}`}
               onClick={() => setMode('history')}
             >
               历史
             </button>
             <button
-              className={`px-8 py-1.5 rounded-lg text-base transition-colors focus:outline-none ${mode === 'favorites' ? 'bg-ide-bg text-ide-text-primary shadow-sm' : 'text-ide-text'}`}
+              className={`library-mode-tab${mode === 'favorites' ? ' library-mode-tab--active' : ''}`}
               onClick={() => setMode('favorites')}
             >
               收藏

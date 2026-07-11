@@ -2,14 +2,15 @@ import { memo, useEffect, useMemo, useRef, useCallback, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import type { ThreadData, Thread, Post } from '../types';
-import { User, ArrowLeft, Volume2, Pause, Square, Star } from 'lucide-react';
-import { rewriteImageUrl, getFullImageUrl, getProxiedImageUrl, fetchNativeImageDataUrl } from '../services/api';
+import { User, ArrowLeft, Volume2, Pause, Square, Star, MessageSquare, Send, X, Smile } from 'lucide-react';
+import { rewriteImageUrl, getFullImageUrl, getProxiedImageUrl, fetchNativeImageDataUrl, loadForumSmilies, submitThreadReply } from '../services/api';
+import type { ForumSmilieCategory } from '../services/api';
 import { threadBottomBarUi } from '../config/navigationUi';
 import { reportSpeechDebug, useSpeech } from '../hooks/useSpeech';
 import { useReadProgress } from '../hooks/useReadProgress';
 import type { ThreadListDisplayConfig } from '../hooks/useThreadListDisplay';
 import { setScreenAwakeEnabled } from '../services/screenAwake';
-import { stripClientSignatureHtml } from '../utils/postContent';
+import { extractReadableTextFromPostHtml, stripClientSignatureHtml } from '../utils/postContent';
 
 const NEXT_PAGE_PULL_THRESHOLD = 72;
 const NEXT_PAGE_PULL_MAX = 108;
@@ -25,13 +26,19 @@ interface ThreadViewProps {
   onBack?: () => void;
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
+  onReplySubmitted?: () => void;
 }
 
-export function ThreadView({ thread, threadId, displayConfig, onPageChange, onThreadClick, onBack, isFavorite = false, onToggleFavorite }: ThreadViewProps) {
+type ReplyTarget =
+  | { type: 'thread' }
+  | { type: 'post'; post: Post };
+
+export function ThreadView({ thread, threadId, displayConfig, onPageChange, onThreadClick, onBack, isFavorite = false, onToggleFavorite, onReplySubmitted }: ThreadViewProps) {
   const isAndroidApp = Capacitor.getPlatform() === 'android';
   const { getProgress, setProgress } = useReadProgress();
   const postsRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const replyTextareaRef = useRef<HTMLTextAreaElement>(null);
   const hasScrolledToReadPos = useRef(false);
   const hasAttemptedInitialRestore = useRef(false);
   const canSyncProgressRef = useRef(false);
@@ -291,6 +298,119 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
     x: number;
     y: number;
   } | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replySubmitting, setReplySubmitting] = useState(false);
+  const [replyError, setReplyError] = useState('');
+  const [showReplySmilies, setShowReplySmilies] = useState(false);
+  const [replySmilieCategories, setReplySmilieCategories] = useState<ForumSmilieCategory[]>([]);
+  const [replySmilieCategoryId, setReplySmilieCategoryId] = useState('');
+  const [replySmilieLoading, setReplySmilieLoading] = useState(false);
+
+  const openThreadReply = useCallback(() => {
+    setReplyTarget({ type: 'thread' });
+    setReplyText('');
+    setReplyError('');
+    setShowReplySmilies(false);
+  }, []);
+
+  const openPostReply = useCallback((postIndex: number) => {
+    const post = thread.posts[postIndex];
+    if (!post) return;
+    setReplyTarget({ type: 'post', post });
+    setReplyText('');
+    setReplyError('');
+    setShowReplySmilies(false);
+    setContextMenu(null);
+  }, [thread.posts]);
+
+  const closeReplyDialog = useCallback(() => {
+    if (replySubmitting) return;
+    setReplyTarget(null);
+    setReplyText('');
+    setReplyError('');
+    setShowReplySmilies(false);
+  }, [replySubmitting]);
+
+  const insertReplySmilie = useCallback((code: string) => {
+    const textarea = replyTextareaRef.current;
+    const start = textarea?.selectionStart ?? replyText.length;
+    const end = textarea?.selectionEnd ?? replyText.length;
+    const nextText = `${replyText.slice(0, start)}${code}${replyText.slice(end)}`;
+    const nextCaret = start + code.length;
+
+    setReplyText(nextText);
+    window.requestAnimationFrame(() => {
+      replyTextareaRef.current?.focus();
+      replyTextareaRef.current?.setSelectionRange(nextCaret, nextCaret);
+    });
+  }, [replyText]);
+
+  useEffect(() => {
+    if (!showReplySmilies || replySmilieCategories.length > 0 || replySmilieLoading) return;
+
+    let cancelled = false;
+    setReplySmilieLoading(true);
+    void loadForumSmilies()
+      .then((categories) => {
+        if (cancelled) return;
+        setReplySmilieCategories(categories);
+        setReplySmilieCategoryId(categories[0]?.id || '');
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setReplyError(error instanceof Error ? error.message : '加载论坛表情失败');
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setReplySmilieLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [replySmilieCategories.length, replySmilieLoading, showReplySmilies]);
+
+  const activeReplySmilieCategory = useMemo(() => {
+    return replySmilieCategories.find((category) => category.id === replySmilieCategoryId) || replySmilieCategories[0];
+  }, [replySmilieCategories, replySmilieCategoryId]);
+
+  const handleSubmitReply = useCallback(async () => {
+    const trimmed = replyText.trim();
+    if (!trimmed || replySubmitting) return;
+
+    setReplySubmitting(true);
+    setReplyError('');
+    try {
+      const result = await submitThreadReply({
+        threadId,
+        message: trimmed,
+        quote: replyTarget?.type === 'post'
+          ? {
+              postId: replyTarget.post.id,
+              author: replyTarget.post.author.username,
+              postTime: replyTarget.post.postTime,
+              text: extractReadableTextFromPostHtml(replyTarget.post.content, displayConfig.showClientSignature),
+            }
+          : undefined,
+      });
+
+      if (!result.success) {
+        setReplyError(result.message || '回复失败，请稍后重试');
+        return;
+      }
+
+      setReplyTarget(null);
+      setReplyText('');
+      onReplySubmitted?.();
+    } catch (error) {
+      setReplyError(error instanceof Error ? error.message : '回复失败，请稍后重试');
+    } finally {
+      setReplySubmitting(false);
+    }
+  }, [displayConfig.showClientSignature, onReplySubmitted, replySubmitting, replyTarget, replyText, threadId]);
+
   const handleStartReadingFromPost = useCallback((postIndex: number) => {
     console.log('Start reading from post:', postIndex);
     console.log('Speech object:', speech);
@@ -315,7 +435,7 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
     // 计算菜单位置
     const rect = e.currentTarget.getBoundingClientRect();
     const menuWidth = 200;
-    const menuHeight = 50;
+    const menuHeight = 96;
     const windowHeight = window.innerHeight;
     
     let x = rect.right - menuWidth;
@@ -522,9 +642,9 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
   }, [handleClickOutside]);
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="relative flex flex-col h-full overflow-hidden">
       {/* 顶部标题栏 */}
-      <div className="p-3 border-b border-ide-border bg-ide-tab flex-shrink-0">
+      <div className="p-3 border-b border-ide-border app-chrome-bar flex-shrink-0">
         <div className="flex items-center gap-2">
           {onBack && (
             <button
@@ -564,6 +684,7 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
             showClientSignature={displayConfig.showClientSignature}
             onContentClick={handleContentClick}
             onActionClick={handleActionClick}
+            onReplyClick={() => openPostReply(idx)}
             postIndex={idx}
             isSpeaking={speech.state === 'playing' && speech.currentPostIndex === idx}
           />
@@ -605,6 +726,26 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
               padding: '8px 0'
             }}
           >
+            <div
+              className="px-4 py-2 hover:bg-ide-border rounded transition-colors text-ide-text w-full text-left cursor-pointer"
+              style={{
+                color: '#ffffff',
+                backgroundColor: 'transparent',
+                border: 'none',
+                textAlign: 'left',
+                cursor: 'pointer',
+                padding: '8px 16px',
+                borderRadius: '4px',
+                margin: '0 8px',
+                transition: 'background-color 0.2s ease'
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                openPostReply(contextMenu.postIndex);
+              }}
+            >
+              回复此楼
+            </div>
             <div 
               className="px-4 py-2 hover:bg-ide-border rounded transition-colors text-ide-text w-full text-left cursor-pointer"
               style={{ 
@@ -630,7 +771,7 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
         )}
         {canPullToNextPage && (
           <div
-            className="sticky bottom-0 z-10 flex items-center justify-center overflow-hidden border-t border-ide-border bg-ide-tab text-xs text-gray-500"
+            className="sticky bottom-0 z-10 flex items-center justify-center overflow-hidden border-t border-ide-border app-chrome-bar text-xs text-gray-500"
             style={{
               height: nextPagePullDistance > 0 ? Math.min(nextPagePullDistance, 36) : 0,
               opacity: nextPagePullOpacity,
@@ -642,7 +783,7 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
         )}
       </div>
 
-      <div className={`flex-shrink-0 border-t border-ide-border bg-ide-tab ${threadBottomBarUi.bar.heightClass} ${threadBottomBarUi.bar.paddingXClass} ${threadBottomBarUi.bar.paddingTopClass || ''}`}>
+      <div className={`thread-bottom-bar flex-shrink-0 border-t border-ide-border ${threadBottomBarUi.bar.heightClass} ${threadBottomBarUi.bar.paddingXClass} ${threadBottomBarUi.bar.paddingTopClass || ''}`}>
         <div className="flex items-center relative">
           {/* 左侧：翻页控件 */}
           <div className={`flex items-center gap-2 ${threadBottomBarUi.paginationButtonLeftMargin} z-10`}>
@@ -687,6 +828,13 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
           
           {/* 右侧：朗读控件 */}
           <div className="ml-auto flex items-center gap-1 z-10">
+            <button
+              onClick={openThreadReply}
+              className={`${threadBottomBarUi.speechButton.minWidthClass} ${threadBottomBarUi.speechButton.heightClass} ${threadBottomBarUi.speechButton.paddingXClass} ${threadBottomBarUi.speechButton.paddingTopClass || ''} hover:bg-ide-border rounded transition-colors text-ide-text active:bg-ide-border`}
+              title="回复楼主"
+            >
+              <MessageSquare size={18} />
+            </button>
             {speech.state === 'idle' && (
               <button
                 onClick={speech.play}
@@ -752,6 +900,104 @@ export function ThreadView({ thread, threadId, displayConfig, onPageChange, onTh
           </div>
         )}
       </div>
+      {replyTarget && (
+        <div className="reply-overlay absolute inset-0 z-[100000] flex items-end justify-center bg-black/45">
+          <div className="reply-dialog bg-ide-bg border border-ide-border rounded-lg p-5 relative shadow-xl">
+            <button
+              onClick={closeReplyDialog}
+              disabled={replySubmitting}
+              className="absolute right-3 top-3 p-2 rounded hover:bg-ide-border text-ide-text disabled:opacity-50"
+              title="关闭"
+            >
+              <X size={18} />
+            </button>
+            <div className="pr-10">
+              <h3 className="text-xl font-bold text-ide-text-primary">
+                {replyTarget.type === 'post' ? '回复此楼' : '回复楼主'}
+              </h3>
+              <p className="mt-1 text-sm text-gray-500 truncate">
+                {replyTarget.type === 'post'
+                  ? `#${replyTarget.post.floor} ${replyTarget.post.author.username}`
+                  : thread.title}
+              </p>
+            </div>
+            <textarea
+              ref={replyTextareaRef}
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              className="login-dialog-input mt-4 w-full min-h-[132px] resize-none rounded border border-ide-border px-3 py-2 text-ide-text-primary focus:outline-none focus:border-ide-accent"
+              placeholder="写点什么..."
+              disabled={replySubmitting}
+              autoFocus
+            />
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowReplySmilies((show) => !show)}
+                disabled={replySubmitting}
+                className={`reply-tool-button ${showReplySmilies ? 'reply-tool-button--active' : ''}`}
+                title="插入表情"
+              >
+                <Smile size={18} />
+                <span>表情</span>
+              </button>
+              <span className="text-xs text-gray-500">{replyText.length}</span>
+            </div>
+            {showReplySmilies && (
+              <div className="reply-smilie-panel">
+                {replySmilieLoading && (
+                  <div className="reply-smilie-empty">加载论坛表情中...</div>
+                )}
+                {!replySmilieLoading && activeReplySmilieCategory && (
+                  <>
+                    <div className="reply-smilie-tabs">
+                      {replySmilieCategories.map((category) => (
+                        <button
+                          key={category.id}
+                          type="button"
+                          onClick={() => setReplySmilieCategoryId(category.id)}
+                          className={`reply-smilie-tab ${activeReplySmilieCategory.id === category.id ? 'reply-smilie-tab--active' : ''}`}
+                        >
+                          {category.name}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="reply-smilie-grid">
+                      {activeReplySmilieCategory.smilies.map((smilie) => (
+                        <button
+                          key={smilie.id}
+                          type="button"
+                          onClick={() => insertReplySmilie(smilie.code)}
+                          className="reply-smilie-button"
+                          title={smilie.code}
+                        >
+                          <img src={smilie.src} alt={smilie.code} width={smilie.width} height={smilie.height} />
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {!replySmilieLoading && !activeReplySmilieCategory && (
+                  <div className="reply-smilie-empty">没有加载到论坛表情</div>
+                )}
+              </div>
+            )}
+            {replyError && (
+              <div className="mt-3 rounded border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+                {replyError}
+              </div>
+            )}
+            <button
+              onClick={handleSubmitReply}
+              disabled={replySubmitting || !replyText.trim()}
+              className="mt-4 w-full btn-primary disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              <Send size={18} />
+              {replySubmitting ? '发送中...' : '发送回复'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -761,6 +1007,7 @@ interface PostItemProps {
   showClientSignature: boolean;
   onContentClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   onActionClick: (e: React.MouseEvent, postId: string, postIndex: number) => void;
+  onReplyClick: () => void;
   postIndex: number;
   isSpeaking?: boolean;
 }
@@ -804,7 +1051,7 @@ const PostContent = memo(function PostContent({
   );
 });
 
-const PostItem = memo(function PostItem({ post, showClientSignature, onContentClick, onActionClick, postIndex, isSpeaking }: PostItemProps) {
+const PostItem = memo(function PostItem({ post, showClientSignature, onContentClick, onActionClick, onReplyClick, postIndex, isSpeaking }: PostItemProps) {
   const processContent = useCallback((content: string): string => {
     let processed = stripClientSignatureHtml(content, showClientSignature);
 
@@ -915,6 +1162,16 @@ const PostItem = memo(function PostItem({ post, showClientSignature, onContentCl
             </span>
           )}
           <span className="text-xs text-gray-500 flex-shrink-0">{post.postTime}</span>
+          <button
+            className="hidden"
+            onClick={(e) => {
+              e.stopPropagation();
+              onReplyClick();
+            }}
+            title="回复此楼"
+          >
+            <MessageSquare size={15} />
+          </button>
           {/* 操作入口按钮 */}
           <button 
             className="flex items-center justify-center w-6 h-6 rounded hover:bg-ide-border transition-colors text-gray-500 text-xs"

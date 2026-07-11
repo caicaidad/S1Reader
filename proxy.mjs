@@ -27,8 +27,8 @@ if (fs.existsSync(envPath)) {
 const MIMO_API_KEY = process.env.MIMO_API_KEY || '';
 
 const FORUM_CREDENTIALS = {
-  username: 'caicaidad',
-  password: 'c19852110c',
+  username: process.env.FORUM_USERNAME || '',
+  password: process.env.FORUM_PASSWORD || '',
 };
 
 const imageCache = new Map();
@@ -444,6 +444,9 @@ http.createServer(function (clientReq, clientRes) {
         await tts.ttsPromise(text, tmpFile);
         const audioBuffer = fs.readFileSync(tmpFile);
         fs.unlink(tmpFile, () => {});
+        if (audioBuffer.length === 0) {
+          throw new Error('Edge TTS returned empty audio');
+        }
 
         clientRes.writeHead(200, {
           'Access-Control-Allow-Origin': requestOrigin,

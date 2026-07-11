@@ -282,9 +282,9 @@ export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchCl
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
-      <div className="sticky top-0 z-10 bg-ide-tab border-b border-ide-border">
+      <div className="sticky top-0 z-10 app-chrome-bar border-b border-ide-border">
         <div
-          className="flex items-center justify-center text-xs text-gray-500 overflow-hidden bg-ide-tab"
+          className="flex items-center justify-center text-xs text-gray-500 overflow-hidden app-chrome-bar"
           style={{
             height: refreshing ? 36 : pullDistance > 0 ? pullDistance : 0,
             opacity: refreshing ? 1 : pullIndicatorOpacity,
@@ -303,7 +303,7 @@ export function ThreadList({ section, onThreadClick, onSettingsClick, onSearchCl
           <span>{refreshing ? '刷新中...' : pullDistance >= PULL_THRESHOLD ? '释放刷新' : '下拉刷新'}</span>
         </div>
 
-        <div className="px-2.5 py-2 bg-ide-tab flex items-center justify-between">
+        <div className="px-2.5 py-2 app-chrome-bar flex items-center justify-between">
           <h2 className="text-lg font-bold text-ide-text-primary">{section.name}</h2>
           <div className="flex items-center gap-1">
             {onLibraryClick && (

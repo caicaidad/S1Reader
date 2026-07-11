@@ -4,7 +4,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { BookMarked, Loader2, Settings as SettingsIcon, Search as SearchIcon } from 'lucide-react';
 import type { ForumSection, Thread } from '../types';
 import { useApp, switchTab, closeTab } from '../contexts/AppContext';
-import { useThread } from '../hooks/useForumScraper';
+import { clearThreadPageCache, useThread } from '../hooks/useForumScraper';
 import { useReadProgress } from '../hooks/useReadProgress';
 import type { TabBarConfig } from '../hooks/useTabBarConfig';
 import { useThreadListDisplay } from '../hooks/useThreadListDisplay';
@@ -49,6 +49,7 @@ export function Panel({ loading: globalLoading, error: globalError, onThreadClic
   }));
   const [searchOriginTabId, setSearchOriginTabId] = useState<string | null>(null);
   const [searchThreadId, setSearchThreadId] = useState<string | null>(null);
+  const [threadReloadKey, setThreadReloadKey] = useState(0);
   const mainRef = useRef<HTMLElement>(null);
   const isAndroidApp = Capacitor.getPlatform() === 'android';
 
@@ -60,7 +61,8 @@ export function Panel({ loading: globalLoading, error: globalError, onThreadClic
 
   const { thread: loadedThread, loading: threadLoading, error: threadError } = useThread(
     isThreadTab ? activeTab!.url! : '',
-    currentPage
+    currentPage,
+    threadReloadKey
   );
 
   const activeThreadRecord = useMemo<StoredThreadRecord | null>(() => {
@@ -156,6 +158,12 @@ export function Panel({ loading: globalLoading, error: globalError, onThreadClic
     toggleFavoriteThread(activeThreadRecord);
     refreshLibrary();
   };
+
+  const handleReplySubmitted = useCallback(() => {
+    if (activeTab?.type !== 'thread' || !activeTab.url) return;
+    clearThreadPageCache(activeTab.url);
+    setThreadReloadKey((key) => key + 1);
+  }, [activeTab]);
 
   useEffect(() => {
     if (!activeThreadRecord || !loadedThread) return;
@@ -321,6 +329,7 @@ export function Panel({ loading: globalLoading, error: globalError, onThreadClic
           onBack={handleBackToList}
           isFavorite={isActiveThreadFavorite}
           onToggleFavorite={handleToggleFavorite}
+          onReplySubmitted={handleReplySubmitted}
         />
       );
     }
